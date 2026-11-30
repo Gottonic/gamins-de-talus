@@ -177,8 +177,8 @@ function drawBulletin(cv, v, avecPrix) {
   if (v.remarque) { cv.text(trunc(v.remarque, 110), 20, rowY + 6, { size: 8.5 }); rowY += 5; }
   const sy = Math.max(rowY + 22, 200);
   cv.text('Marchandise reçue en bon état :', 20, sy, { size: 9 });
-  cv.line(20, sy + 18, 90, sy + 18, { w: 0.3 }); cv.text('Date, nom et signature', 20, sy + 22, { size: 7 });
-  cv.line(118, sy + 18, 190, sy + 18, { w: 0.3 }); cv.text('Livré par', 118, sy + 22, { size: 7 });
+  /* Seule la signature de la personne qui reçoit compte (pas besoin de savoir qui livre) */
+  cv.line(20, sy + 18, 110, sy + 18, { w: 0.3 }); cv.text('Date, nom et signature', 20, sy + 22, { size: 7 });
 }
 function bulletinPdfBlob(v, avecPrix) { const cv = pdfCanvas(); drawBulletin(cv, v, avecPrix); return cv.doc.output('blob'); }
 function bulletinSvg(v, avecPrix) { const cv = svgCanvas(); try { drawBulletin(cv, v, avecPrix); } catch (e) { return `<p class="empty">Aperçu indisponible : ${esc(e.message)}</p>`; } return cv.svg(); }
