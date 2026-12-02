@@ -18,6 +18,10 @@ const prixPc = (prodKey, contactId) => { const p = DB.get(prodKey); if (!p) retu
 /* Comment le client paiera (anciennes fiches : payeTwint / facture) */
 const paiementPc = (p) => p.paiement || (p.facture ? 'facture' : p.payeTwint ? 'twint' : '');
 const PAIEMENTS_PC = [['', 'Pas encore dit'], ['twint', '📱 TWINT'], ['facture', '🧾 Sur facture'], ['especes', '💵 Espèces']];
+/* Qui encaisse : en espèces, celui qui livre ; TWINT et factures arrivent sur le compte (Réglages : « compte de ») */
+const quiSeul = (q) => (q && q !== 'ensemble' && !String(q).includes('+') ? q : '');
+const encaisseurPc = (p) => { const m = paiementPc(p); return m === 'twint' || m === 'facture' ? (typeof titulaireCompte === 'function' && titulaireCompte()) || '' : quiSeul(p.qui); };
+const encaisseTxt = (p) => { const e = encaisseurPc(p); return e ? `💰 ${e === Sync.me ? 'tu encaisses' : esc(nomDe(e)) + ' encaisse'}` : ''; };
 const payeTxt = (p) => { const m = paiementPc(p); return m ? PAIEMENTS_PC.find(([k]) => k === m)[1] : ''; };
 const totalPc = (p) => r2((p.lignes || []).reduce((a, l) => a + num(l.qte) * prixPc(l.prod, p.contactId), 0));
 const qteTxt = (q, u) => `${fmtQty(r2(q))} ${u === 'pièce' ? 'pc' : esc(u || '')}`.trim();
@@ -42,7 +46,7 @@ function precommandesPanelHtml() {
 /* ---------- La liste ---------- */
 function ligneListePc(p) {
   const c = contactPc(p), ok = adresseOk(c);
-  return `<button type="button" class="item" data-act="pcEdit" data-key="${esc(p.key)}"><span class="who"><strong>${esc(nomContactPc(p))}</strong><span class="meta">${quoiPc(p)}${p.qui ? ` · 👤 ${esc(p.qui === Sync.me ? 'toi' : nomDe(p.qui))}` : ''}${p.remarque ? ' · 📝' : ''}${payeTxt(p) ? ' · ' + payeTxt(p) : ''}<br>${p.statut === 'reservee' ? (ok ? esc(adresseTxt(c)) : '<span class="bad">⚠️ adresse manquante</span>') : ''}</span></span>
+  return `<button type="button" class="item" data-act="pcEdit" data-key="${esc(p.key)}"><span class="who"><strong>${esc(nomContactPc(p))}</strong><span class="meta">${quoiPc(p)}${p.qui ? ` · 👤 ${esc(p.qui === Sync.me ? 'toi' : nomDe(p.qui))}` : ''}${p.remarque ? ' · 📝' : ''}${payeTxt(p) ? ' · ' + payeTxt(p) : ''}${encaisseTxt(p) ? ' · ' + encaisseTxt(p) : ''}<br>${p.statut === 'reservee' ? (ok ? esc(adresseTxt(c)) : '<span class="bad">⚠️ adresse manquante</span>') : ''}</span></span>
     <span class="num">${p.statut === 'livree' ? '<span class="pill payee">livrée</span><br>' : p.statut === 'annulee' ? '<span class="pill annulee">annulée</span><br>' : ''}${chf(totalPc(p))}</span></button>`;
 }
 ACTIONS.pcListe = () => {
@@ -73,7 +77,7 @@ function pcFeuille(k, garder) {
       ${PC.lignes.map((l, i) => `<div class="row pc-ligne"><select aria-label="Produit" name="p_${i}">${optP(l.prod)}</select><input class="cell-in" name="q_${i}" inputmode="decimal" placeholder="Qté" value="${esc(l.qte ?? '')}" style="width:70px">${PC.lignes.length > 1 ? `<button type="button" class="btn small" data-act="pcLigneOff" data-i="${i}" data-key="${esc(k || '')}" aria-label="Retirer">×</button>` : ''}</div>`).join('')}
       <button type="button" class="btn link small" data-act="pcLigne" data-key="${esc(k || '')}">+ un autre produit</button></div>
     <div class="field"><span class="flabel">Paiement</span><div class="chips ta-quand">${PAIEMENTS_PC.map(([m, l]) => `<label class="chip${paiementPc(o) === m ? ' on' : ''}"><input type="radio" name="paiement" value="${m}"${paiementPc(o) === m ? ' checked' : ''}> ${esc(l)}</label>`).join('')}</div>
-      <span class="sub">Le jour de la livraison : TWINT ou espèces sur place, ou une facture envoyée.</span></div>
+      <span class="sub">Le jour de la livraison : TWINT ou espèces sur place, ou une facture envoyée. En espèces, c'est la personne qui livre qui encaisse ; TWINT et factures arrivent sur le compte de ${esc(nomDe((typeof titulaireCompte === 'function' && titulaireCompte()) || '') || 'la ferme')}.</span></div>
     <div class="grid2">${sel('pc-qui', "Qui s'en occupe", o.qui || '', [['', 'Personne en particulier']].concat(persOptions()), { name: 'qui' })}${inp('pc-rem', 'Remarque', o.remarque, { name: 'remarque', attrs: { placeholder: 'Ex. sonner chez le voisin' } })}</div>
     <div class="row-end">${k ? `<button class="btn danger" type="button" data-act="delItem" data-key="${esc(k)}" data-what="cette précommande">Supprimer</button>` : ''}
       ${p && p.statut === 'reservee' ? `<button class="btn" type="button" data-act="pcStatut" data-key="${esc(k)}" data-s="annulee">Annulée</button><button class="btn" type="button" data-act="pcLivree" data-key="${esc(k)}">✓ Livrée…</button>` : ''}
@@ -139,7 +143,7 @@ function pcLivrerDirect(k, moyen) {
   const d = factureDepuisBrouillon(), date = todayISO();
   const inv = Object.assign({}, d.inv, { lignes: d.lignes, date, cree: new Date().toISOString(), creePar: Sync.me || '', facture: false, stock: true, precommande: k, remarque: p.remarque ? 'Précommande · ' + p.remarque : 'Précommande' });
   inv.total = factureTotal(inv); delete inv.numero; delete inv.seq; delete inv.annee; delete inv.bulletin;
-  Object.assign(inv, moyen === 'plustard' ? { paiement: 'virement', statut: 'ouverte', payeeLe: '', payeePar: '', encaissePar: '' } : { paiement: moyen === 'especes' ? 'especes' : 'virement', statut: 'payee', payeeLe: date, payeePar: moyen, encaissePar: Sync.me || '', echeance: date });
+  Object.assign(inv, moyen === 'plustard' ? { paiement: 'virement', statut: 'ouverte', payeeLe: '', payeePar: '', encaissePar: '' } : { paiement: moyen === 'especes' ? 'especes' : 'virement', statut: 'payee', payeeLe: date, payeePar: moyen, encaissePar: moyen === 'twint' ? ((typeof titulaireCompte === 'function' && titulaireCompte()) || Sync.me || '') : (quiSeul(p.qui) || Sync.me || ''), echeance: date });
   const key = 'fac:' + uid('f'); DB.put(key, inv); stockPourVente(key, inv);
   Object.keys(draftF).forEach((x) => delete draftF[x]); Object.assign(draftF, sauv);
   DB.put(k, Object.assign({}, p, { statut: 'livree', vente: key, moyen, livreeLe: date }));
@@ -230,7 +234,7 @@ ACTIONS.pcTournee = () => {
     <ol class="pc-tournee">${l.map((p, i) => { const c = contactPc(p) || {}, ok = adresseOk(c), tel = String(c.telephone || '').match(/\+?\d[\d\s]{7,}\d/);
       return `<li><div class="pc-arret"><button type="button" class="pc-nom" data-act="pcEdit" data-key="${esc(p.key)}"><b>${esc(nomContactPc(p))}</b></button>${tel ? ` <a class="hint" href="tel:${esc(tel[0].replace(/[^+\d]/g, ''))}">${esc(c.telephone)}</a>` : ''}${typeof canauxCourt === 'function' && canauxCourt(c) ? ` <span class="hint" title="Moyens de contact préférés">${canauxCourt(c)}</span>` : ''}
         <div>${ok ? esc(adresseTxt(c)) : '<span class="bad">⚠️ adresse manquante</span>'}</div>
-        <div class="hint">${quoiPc(p)} · ${chf(totalPc(p))}${payeTxt(p) ? ' · <b>' + payeTxt(p) + '</b>' : ''}${p.remarque ? ' · 📝 ' + esc(p.remarque) : ''}</div></div>
+        <div class="hint">${quoiPc(p)} · ${chf(totalPc(p))}${payeTxt(p) ? ' · <b>' + payeTxt(p) + '</b>' : ''}${encaisseTxt(p) ? ' · ' + encaisseTxt(p) : ''}${p.remarque ? ' · 📝 ' + esc(p.remarque) : ''}</div></div>
         <div class="pc-arret-act"><button class="btn small" type="button" data-act="pcMonter" data-key="${esc(p.key)}" data-d="-1" aria-label="Monter"${i ? '' : ' disabled'}>↑</button><button class="btn small" type="button" data-act="pcMonter" data-key="${esc(p.key)}" data-d="1" aria-label="Descendre"${i < l.length - 1 ? '' : ' disabled'}>↓</button><button class="btn small primary" type="button" data-act="pcLivree" data-key="${esc(p.key)}">✓ Livrée</button></div></li>`; }).join('')}</ol>
     ${itinerairesHtml(l)}</div>`);
 };
@@ -248,7 +252,7 @@ function itinerairesHtml(l) {
 /* La feuille à imprimer : une page propre, ouverte à part */
 ACTIONS.pcImprimer = () => {
   const l = ordreTournee(), s = cfg(), tot = l.filter((p) => paiementPc(p) !== 'facture').reduce((a, p) => a + totalPc(p), 0);
-  const lignes = l.map((p, i) => { const c = contactPc(p) || {}; return `<tr><td class="n">${i + 1}</td><td><b>${esc(nomContactPc(p))}</b>${c.telephone ? `<br>${esc(c.telephone)}` : ''}</td><td>${adresseOk(c) ? `${esc(street(c))}<br>${esc(place(c))}` : '<b>⚠ adresse manquante</b>'}</td><td>${quoiPc(p)}</td><td class="r">${money(totalPc(p))}${paiementPc(p) === 'twint' ? '<br>TWINT' : paiementPc(p) === 'facture' ? '<br>facture' : paiementPc(p) === 'especes' ? '<br>espèces' : ''}</td><td>${esc(p.remarque || '')}</td><td class="ck">☐</td></tr>`; }).join('');
+  const lignes = l.map((p, i) => { const c = contactPc(p) || {}; return `<tr><td class="n">${i + 1}</td><td><b>${esc(nomContactPc(p))}</b>${c.telephone ? `<br>${esc(c.telephone)}` : ''}</td><td>${adresseOk(c) ? `${esc(street(c))}<br>${esc(place(c))}` : '<b>⚠ adresse manquante</b>'}</td><td>${quoiPc(p)}</td><td class="r">${money(totalPc(p))}${paiementPc(p) === 'twint' ? '<br>TWINT' : paiementPc(p) === 'facture' ? '<br>facture' : paiementPc(p) === 'especes' ? '<br>espèces' : ''}${encaisseurPc(p) ? '<br>→ ' + esc(nomDe(encaisseurPc(p))) : ''}</td><td>${esc(p.remarque || '')}</td><td class="ck">☐</td></tr>`; }).join('');
   const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tournée de livraison</title><style>
     body{font:12px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111;margin:18px}h1{font-size:18px;margin:0 0 4px}p{margin:2px 0 8px}
     table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border-bottom:1px solid #bbb;padding:6px 5px;vertical-align:top;text-align:left}th{font-size:11px;text-transform:uppercase;color:#555;border-bottom:2px solid #333}

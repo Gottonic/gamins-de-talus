@@ -155,7 +155,7 @@ function contactFiche(c) {
   const billed = invs.filter((i) => i.statut !== 'annulee').reduce((a, i) => a + i.total, 0);
   const open = invs.filter((i) => ['ouverte', 'retard'].includes(facStatut(i))).reduce((a, i) => a + i.total, 0);
   return `<div class="panel">
-    <div class="between"><div><h2>${esc(displayName(c))}</h2><span class="tpill">${esc(typeLabel(c.type))}</span>${c.factureMois ? ' <span class="tpill">🗓 facturé chaque mois</span>' : ''}${c.devenuClientLe ? ` <span class="hint">client depuis le ${fmtDate(c.devenuClientLe)}</span>` : ''}</div>
+    <div class="between"><div><h2>${esc(displayName(c))}</h2><span class="tpill">${esc(typeLabel(c.type))}</span>${c.factureMois ? ' <span class="tpill">🗓 facturé chaque mois</span>' : ''}${c.modeleMail && (c.modeleMail.texte || c.modeleMail.objet) ? ' <span class="tpill">✉️ modèle de mail</span>' : ''}${c.devenuClientLe ? ` <span class="hint">client depuis le ${fmtDate(c.devenuClientLe)}</span>` : ''}</div>
       <div class="row"><a class="btn primary" href="#/factures/nouvelle/${encodeURIComponent(c.key)}">Facturer</a><a class="btn" href="#/contacts/modifier/${encodeURIComponent(c.key)}">Modifier</a></div></div>
     ${typeof pcSansAdressePour === 'function' && pcSansAdressePour(c.key) ? `<p class="pc-alerte">🎁 Précommande à livrer : il manque l'adresse. <a href="#/contacts/modifier/${encodeURIComponent(c.key)}">Compléter</a></p>` : ''}
     ${lignesContact(c)}
@@ -199,6 +199,10 @@ function contactForm(c, prospect) {
       ${inp('ct-horaires', "Horaires d'appel", p.horaires, { name: 'horaires' })}
       ${txt('ct-pourquoi', 'Pourquoi eux', p.pourquoi, { name: 'pourquoi', rows: 2 })}` : '<p class="hint">Pour une facture par virement, NPA et localité sont obligatoires. La facture est au nom de l\'organisation, « à l\'att. de » la personne.</p>'}
     ${isP ? '' : `<label class="row" style="font-size:14px"><input type="checkbox" name="factureMois"${c.factureMois ? ' checked' : ''}> 🗓 Facturé chaque mois <span class="hint">(ses ventes sans facture, à payer plus tard ; un rappel en début de mois pour la facture du mois)</span></label>`}
+    ${isP ? '' : `<details class="ct-modele"${c.modeleMail && c.modeleMail.texte ? ' open' : ''}><summary>✉️ Modèle de mail pour ses factures</summary>
+      ${inp('ct-mo', 'Objet', (c.modeleMail || {}).objet || '', { name: 'modeleObjet', attrs: { placeholder: 'Facture {numero} – Gamins de Talus' } })}
+      ${txt('ct-mt', 'Message', (c.modeleMail || {}).texte || '', { name: 'modeleTexte', rows: 8 })}
+      <p class="hint">Ce qui change tout seul : {mois} (« novembre »), {Mois} (« Novembre »), {annee}, {echeance}, {numero}, {total}, {date}. Vide : le texte habituel. Plus simple : écris le mail une fois à l'envoi et touche « Garder ce texte comme modèle ».</p></details>`}
     ${txt('ct-notes', 'Notes', c.notes, { name: 'notes' })}
     <div class="row-end"><a class="btn" href="${back}">Annuler</a><button class="btn primary" type="submit">${k ? 'Enregistrer' : 'Ajouter'}</button></div>
   </form>`;
@@ -209,6 +213,7 @@ FORMS.contact = (v) => {
   const k = v.key || 'ct:' + uid('c'), old = DB.get(k) || { cree: new Date().toISOString() };
   const o = Object.assign({}, old); for (const f of ['prenom', 'nomFamille', 'nom', 'organisation', 'fonction', 'telephone', 'email', 'site', 'rue', 'numero', 'npa', 'localite', 'notes']) o[f] = v[f] || '';
   if (v.emailFacture != null) o.emailFacture = String(v.emailFacture).trim();
+  if (v.modeleTexte != null) { const mo = String(v.modeleObjet || '').trim(), mt = String(v.modeleTexte || '').trim(); if (mo || mt) o.modeleMail = { objet: mo, texte: mt }; else delete o.modeleMail; }
   o.canaux = CANAUX.map(([x]) => x).filter((x) => v['canal_' + x]);
   if (!v.prospect) o.factureMois = !!v.factureMois;
   if (v.prospect) {
@@ -396,3 +401,31 @@ function prixPourProspect(c) {
 
 /* Pour l'accueil et le calendrier */
 function relancesProspection(de, a) { return prospects().filter((c) => { const r = (c.prospection || {}).relanceLe; return r && r >= de && r <= a && !['clos', 'valide'].includes(groupeStatut(pStat(c))); }); }
+
+/* ---------- Choisir un contact en tapant son nom ----------
+   (une longue liste déroulante se refermait toute seule sur ordinateur). Les prospects n'y sont que pour une tâche
+   de prospection, ou si le contact choisi en est un. Le contact choisi va dans le champ caché qui suit. */
+const nomChoixContact = (c) => displayName(c) + (c.prospect ? ' (prospect)' : '');
+function optionsChoixContact(avecProspects, cur) {
+  return tousContacts().filter((c) => avecProspects || !c.prospect || c.key === cur).sort(byName).map((x) => `<option value="${esc(nomChoixContact(x))}" data-k="${esc(x.key)}"></option>`).join('');
+}
+function choixContactHtml(id, cur, o = {}) {
+  const c = cur ? DB.get(cur) : null;
+  return `<div class="choix-ct"><input type="search" id="${id}" list="${id}-l" value="${esc(c ? nomChoixContact(c) : '')}" placeholder="Tape un nom…" autocomplete="off" data-choix-ct="${o.prospects === 'auto' ? 'auto' : o.prospects ? 'avec' : 'sans'}"${o.label ? ` aria-label="${esc(o.label)}"` : ''}>
+    <input type="hidden"${o.name ? ` name="${esc(o.name)}"` : ''} value="${esc(cur || '')}" ${o.attrs || ''}>
+    <datalist id="${id}-l">${optionsChoixContact(o.prospects === true, cur)}</datalist></div>`;
+}
+/* « auto » : avec les prospects si la tâche est de la prospection (la précision choisie dans le même formulaire) */
+document.addEventListener('focusin', (e) => {
+  const i = e.target; if (!i.dataset || i.dataset.choixCt !== 'auto' || !i.list) return;
+  const s = i.form && i.form.elements.sous, pro = !!(s && s.value === 'prospection'), h = i.nextElementSibling;
+  if (i.list.dataset.pro !== String(pro)) { i.list.innerHTML = optionsChoixContact(pro, h && h.value); i.list.dataset.pro = String(pro); }
+});
+['input', 'change'].forEach((ev) => document.addEventListener(ev, (e) => {
+  const i = e.target; if (!i.dataset || !i.dataset.choixCt) return;
+  const h = i.nextElementSibling, v = i.value.trim(), o = [...(i.list ? i.list.options : [])].find((x) => x.value === v);
+  const k = !v ? '' : o ? o.dataset.k : null;
+  if (k === null) { if (ev === 'change') i.classList.add('invalide'); return; }
+  i.classList.remove('invalide');
+  if (h && h.value !== k) { h.value = k; h.dispatchEvent(new Event('change', { bubbles: true })); }
+}));

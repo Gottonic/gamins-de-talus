@@ -73,11 +73,18 @@ function tachesAFinir() {
     && ((jourPlanifie(t) && jourPlanifie(t) <= t0) || (t.echeance && t.echeance <= t0)))
     .sort((a, b) => (pasTerminee(b) || (b.echeance && b.echeance < t0) ? 1 : 0) - (pasTerminee(a) || (a.echeance && a.echeance < t0) ? 1 : 0) || importanceDe(a) - importanceDe(b) || triOrdre(a, b));
 }
+/* Les prospects à relancer aujourd'hui ou en retard (les miens, ou sans personne attitrée) : ils comptent comme une tâche du jour */
+function relancesAFaire() {
+  if (typeof prospects !== 'function') return []; const t0 = todayISO();
+  return prospects().filter((c) => { const r = (c.prospection || {}).relanceLe, ref = referentDe(c); return r && r <= t0 && !['clos', 'valide'].includes(groupeStatut(pStat(c))) && (!ref || !Sync.me || ref === Sync.me); })
+    .sort((a, b) => String(a.prospection.relanceLe).localeCompare(b.prospection.relanceLe));
+}
 function tachesAFinirHtml() {
-  const l = tachesAFinir(); if (!l.length) return '';
-  const retard = l.filter((t) => pasTerminee(t) || (t.echeance && t.echeance < todayISO())).length;
-  return `<section class="panel jc a-finir"><h2>☑ À finir aujourd'hui <small class="hint">${l.length}${retard ? ` · dont ${retard} en retard` : ''}</small></h2>
-    <div>${l.map((t) => tacheHtml(t, { court: true, sansDate: true, sous: true })).join('')}</div></section>`;
+  const l = tachesAFinir(), rel = relancesAFaire(); if (!l.length && !rel.length) return '';
+  const t0 = todayISO(), retard = l.filter((t) => pasTerminee(t) || (t.echeance && t.echeance < t0)).length + rel.filter((c) => c.prospection.relanceLe < t0).length;
+  const relHtml = rel.map((c) => { const r = c.prospection.relanceLe, en = r < t0; return `<a class="item relance-acc${en ? ' en-retard' : ''}" href="#/factures/prospect/${encodeURIComponent(c.key)}"><span class="who"><strong>📞 Relancer ${esc(displayName(c))}</strong><span class="meta">Prospection · ${en ? `<b class="err">en retard, prévu le ${fmtDateCourt(r)}</b>` : "aujourd'hui"}</span></span></a>`; }).join('');
+  return `<section class="panel jc a-finir${retard ? ' a-retard' : ''}"><h2>☑ À finir aujourd'hui <small class="hint">${l.length + rel.length}${retard ? ` · <b class="err">dont ${retard} en retard</b>` : ''}</small></h2>
+    <div>${relHtml}${l.map((t) => tacheHtml(t, { court: true, sansDate: true, sous: true })).join('')}</div></section>`;
 }
 /* ---------- De retour (fin de sourdine ou de vacances, dans les 14 derniers jours) : ce qui te concerne directement ---------- */
 function absenceRecente() {

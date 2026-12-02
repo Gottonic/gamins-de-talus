@@ -332,7 +332,7 @@ function creerVente(pdf) {
     if (!draftF.facture) {
       delete inv.numero; delete inv.seq; delete inv.annee; delete inv.bulletin;
       const m = draftF.moyen || 'especes', date = inv.date;
-      Object.assign(inv, m === 'plustard' ? { paiement: 'virement', statut: 'ouverte', payeeLe: '', payeePar: '', encaissePar: '' } : { paiement: m === 'especes' ? 'especes' : 'virement', statut: 'payee', payeeLe: date, payeePar: m, encaissePar: m === 'virement' ? (cfg().compteDe || Sync.me || '') : (Sync.me || ''), echeance: date });
+      Object.assign(inv, m === 'plustard' ? { paiement: 'virement', statut: 'ouverte', payeeLe: '', payeePar: '', encaissePar: '' } : { paiement: m === 'especes' ? 'especes' : 'virement', statut: 'payee', payeeLe: date, payeePar: m, encaissePar: m === 'virement' || m === 'twint' ? (cfg().compteDe || Sync.me || '') : (Sync.me || ''), echeance: date });
     }
     if (draftF.bl) { inv.blNumero = prochainBL(inv.date); if (!inv.bulletin && inv.numero) inv.bulletin = inv.blNumero; }
     const key = 'fac:' + uid('f');
@@ -353,9 +353,29 @@ function creerVente(pdf) {
    Envoi direct depuis l'app par la boîte Infomaniak (fonction « mails », copie dans « Envoyés »), ou, à défaut,
    « Ouvrir dans ma messagerie » : partage du PDF sur téléphone, ou mail prérempli + PDF téléchargé sur ordinateur. */
 const blobB64 = (b) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = ko; r.readAsDataURL(b); });
+/* ---------- Modèle de mail d'un contact (fiche contact, ou « Garder comme modèle » à l'envoi) ----------
+   Ce qui change d'une facture à l'autre s'écrit entre accolades : {mois} {Mois} {annee} {echeance} {date} {numero} {total} {client}.
+   {mois} = le mois des livraisons (pour une facture du mois : celui des ventes regroupées). */
+function moisDeFacture(f) {
+  let d = f.livraison || f.date; const ds = (f.regroupe || []).map((k) => (DB.get(k) || {}).date).filter(Boolean).sort();
+  if (ds.length) d = ds[ds.length - 1]; return String(d || '').slice(0, 7);
+}
+function varsMailFacture(f) {
+  const m = moisDeFacture(f), nm = MOIS[Number(m.slice(5, 7)) - 1] || '';
+  return { mois: nm, Mois: nm ? nm[0].toUpperCase() + nm.slice(1) : '', annee: m.slice(0, 4), echeance: f.echeance ? fmtDate(f.echeance) : '', date: fmtDate(f.date), numero: f.numero || '', total: money(f.total), client: (f.client && f.client.nom) || '' };
+}
+const remplirModele = (t, V) => String(t || '').replace(/\{(\w+)\}/g, (x, k) => (k in V ? V[k] : x));
+/* Le texte d'un mail → un modèle : les valeurs de cette facture deviennent des {variables} */
+function versModele(t, V) {
+  let s = String(t || ''); const mot = (m) => new RegExp(`(?<![\\p{L}\\d])${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\d])`, 'gu');
+  for (const [k, v] of [['numero', V.numero], ['echeance', V.echeance], ['date', V.date], ['total', V.total]]) if (v) s = s.split(v).join(`{${k}}`);
+  if (V.mois) { s = s.replace(mot(V.Mois + ' ' + V.annee), '{Mois} {annee}').replace(mot(V.mois + ' ' + V.annee), '{mois} {annee}').replace(mot(V.Mois), '{Mois}').replace(mot(V.mois), '{mois}'); }
+  return s;
+}
 function texteMailFacture(f, rappel) {
   const s = cfg(), c = f.client && f.client.id ? DB.get(f.client.id) : null, salut = c && attnName(c) ? 'Bonjour ' + attnName(c) : c && c.type === 'particulier' && c.nom ? 'Bonjour ' + c.nom : 'Bonjour';
   const paye = facStatut(f) === 'payee';
+  if (!rappel && f.numero && c && c.modeleMail && (c.modeleMail.texte || c.modeleMail.objet)) { const V = varsMailFacture(f); return { objet: remplirModele(c.modeleMail.objet || `Facture {numero} – ${s.nom}`, V), texte: remplirModele(c.modeleMail.texte, V), modele: true }; }
   if (rappel && f.numero && !paye) return { objet: `Rappel : facture ${f.numero} – ${s.nom}`, texte: `${salut},\n\nsauf erreur de notre part, nous n'avons pas encore reçu le paiement de la facture ${f.numero} du ${fmtDate(f.date)}, d'un montant de CHF ${money(f.total)}, qui était payable jusqu'au ${fmtDate(f.echeance)}. Vous la trouverez à nouveau ci-jointe, avec le QR-code pour le paiement.\nSi le versement est déjà parti, merci beaucoup et ne tenez pas compte de ce message.\n\nBelle journée,\n${Sync.me ? nomDe(Sync.me) + '\n' : ''}${s.nom}${s.telephone ? '\n' + s.telephone : ''}${s.email ? '\n' + s.email : ''}` };
   const corps = f.numero
     ? `vous trouverez ci-joint la facture ${f.numero} du ${fmtDate(f.date)}, d'un montant de CHF ${money(f.total)}${paye ? ', déjà réglée : merci !' : `, payable jusqu'au ${fmtDate(f.echeance)} avec le QR-code en bas de la facture.`}${f.blNumero ? `\nLe bulletin de livraison ${f.blNumero} est joint aussi.` : ''}`
@@ -372,12 +392,21 @@ ACTIONS.facMail = (el) => {
     ${c && c.emailFacture && c.email && c.emailFacture.trim().toLowerCase() !== c.email.trim().toLowerCase() ? `<label class="row" style="font-size:14px"><input type="checkbox" name="copieContact"> Copie à ${esc(c.email)} (adresse du contact)</label>` : ''}
     ${inp('fm-o', 'Objet', t.objet, { name: 'objet', req: true })}
     ${txt('fm-t', 'Message', t.texte, { name: 'texte', rows: 9 })}
+    ${c && f.numero && !rappel ? `<div class="row" style="margin-top:-6px">${t.modele ? `<span class="hint">✉️ Texte du modèle de ${esc(displayName(c))}.</span>` : ''}<button class="btn link small" type="button" data-act="facModele" data-key="${esc(k)}">💾 ${t.modele ? 'Mettre à jour le modèle' : 'Garder ce texte comme modèle pour ' + esc(displayName(c))}</button></div>` : ''}
     <div class="field"><span class="flabel">Pièces jointes</span>
       ${f.numero ? `<label class="row" style="font-size:14px"><input type="checkbox" name="pjFacture" checked> ${esc(invoiceFileName(f))}</label>` : ''}
       ${f.blNumero ? `<label class="row" style="font-size:14px"><input type="checkbox" name="pjBl"${rappel ? '' : ' checked'}> ${esc(bulletinFileName(f))}</label>` : ''}</div>
     <label class="row" style="font-size:14px"><input type="checkbox" name="copie"> M'envoyer une copie (${esc(cfgMails().adresse || 'boîte commune')})</label>
     <p class="hint">Le mail part de votre adresse Infomaniak, et une copie est rangée dans « Envoyés ».</p>
     <div class="row-end"><button class="btn" type="button" data-act="facMailApp" data-key="${esc(k)}">Ouvrir dans ma messagerie</button><button class="btn primary" type="submit" id="fm-envoyer">Envoyer</button></div></form>`);
+};
+/* Le texte de la fenêtre devient le modèle du contact : le mois, l'échéance… se mettront à jour tout seuls la prochaine fois */
+ACTIONS.facModele = (el) => {
+  const f = DB.get(el.dataset.key), c = f && f.client && f.client.id ? DB.get(f.client.id) : null; if (!c) return;
+  const V = varsMailFacture(f), objet = versModele(($('fm-o') || {}).value, V), texte = versModele(($('fm-t') || {}).value, V);
+  DB.put(f.client.id, Object.assign({}, c, { modeleMail: { objet, texte } }));
+  const vu = [/\{[mM]ois\}/.test(texte + objet) ? 'le mois' : '', /\{echeance\}/.test(texte + objet) ? "l'échéance" : '', /\{numero\}/.test(texte + objet) ? 'le numéro' : '', /\{total\}/.test(texte + objet) ? 'le montant' : ''].filter(Boolean);
+  toast(`Modèle gardé pour ${displayName(c)}${vu.length ? ' : ' + vu.join(', ') + ' changeront tout seuls' : ''}. Il se modifie dans sa fiche.`, 5500);
 };
 async function piecesFacture(f, v) {
   const out = [];
@@ -443,7 +472,7 @@ function modifierVente() {
   } else {
     const m = draftF.moyen || 'especes';
     if (m === 'plustard') Object.assign(o, { paiement: 'virement', statut: 'ouverte', payeeLe: '', payeePar: '', encaissePar: '' });
-    else if (!(old.statut === 'payee' && old.payeePar === m)) Object.assign(o, { paiement: m === 'especes' ? 'especes' : 'virement', statut: 'payee', payeeLe: o.date, payeePar: m, encaissePar: m === 'virement' ? (cfg().compteDe || Sync.me || '') : (Sync.me || ''), echeance: o.date });
+    else if (!(old.statut === 'payee' && old.payeePar === m)) Object.assign(o, { paiement: m === 'especes' ? 'especes' : 'virement', statut: 'payee', payeeLe: o.date, payeePar: m, encaissePar: m === 'virement' || m === 'twint' ? (cfg().compteDe || Sync.me || '') : (Sync.me || ''), echeance: o.date });
   }
   if (draftF.bl && !o.blNumero) o.blNumero = prochainBL(o.date);
   o.total = factureTotal(o);
