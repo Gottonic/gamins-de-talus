@@ -27,20 +27,21 @@ const totalPc = (p) => r2((p.lignes || []).reduce((a, l) => a + num(l.qte) * pri
 const qteTxt = (q, u) => `${fmtQty(r2(q))} ${u === 'pièce' ? 'pc' : esc(u || '')}`.trim();
 const quoiPc = (p) => (p.lignes || []).map((l) => `${qteTxt(l.qte, (DB.get(l.prod) || {}).unite)} ${esc((DB.get(l.prod) || { nom: '?' }).nom)}`).join(' · ');
 /* Ce qui est réservé, par produit (précommandes pas encore livrées) */
-function reserves() { const o = {}; for (const p of pcOuvertes()) for (const l of p.lignes || []) o[l.prod] = (o[l.prod] || 0) + num(l.qte); return o; }
+function reserves() { const o = {}; for (const p of pcOuvertes().filter((x) => !x.factureVente)) /* facture faite d'avance : le stock a déjà baissé */ for (const l of p.lignes || []) o[l.prod] = (o[l.prod] || 0) + num(l.qte); return o; }
 /* Une précommande à livrer pour ce contact, sans adresse : la petite alerte de la fiche contact */
 const pcSansAdressePour = (ck) => pcOuvertes().some((p) => p.contactId === ck) && !adresseOk(DB.get(ck));
 
 /* ---------- Le cadre dans « Stock et prix » ---------- */
 function precommandesPanelHtml() {
   const ouv = pcOuvertes(), res = reserves(), recentes = precommandes().filter((p) => p.statut === 'livree' && String(p.livreeLe || '') >= addDays(todayISO(), -30));
-  if (!ouv.length && !recentes.length) return '';
+  const twA = typeof twintAttendus === 'function' ? twintAttendus() : [];
+  if (!ouv.length && !recentes.length && !twA.length) return '';
   const sansAdr = ouv.filter((p) => !adresseOk(DB.get(p.contactId))).length, aCharger = Object.entries(res);
   return `<div class="panel pc-cadre"><div class="between"><h2>🎁 Précommandes${ouv.length ? ` · ${ouv.length} à livrer` : ''}</h2><button class="btn primary small" type="button" data-act="pcEdit">+ Précommande</button></div>
     ${aCharger.length ? `<div class="pc-prods">${aCharger.map(([k, q]) => { const p = DB.get(k) || { nom: '?' }, st = typeof stockDe === 'function' ? stockDe(k) : null, libre = st == null ? null : r2(num(st) - q);
       return `<div class="pc-prod"><b>${esc(p.nom)}</b><span>réservé <b>${qteTxt(q, p.unite)}</b></span><span>en stock ${st == null ? '—' : qteTxt(st, p.unite)}</span><span class="${libre != null && libre < 0 ? 'bad' : ''}">libre <b>${libre == null ? '—' : qteTxt(libre, p.unite)}</b>${libre != null && libre < 0 ? ' ⚠️ il en manque' : ''}</span></div>`; }).join('')}</div>` : '<p class="hint">Tout est livré.</p>'}
     ${sansAdr ? `<p class="pc-alerte">⚠️ ${sansAdr} adresse${sansAdr > 1 ? 's' : ''} manquante${sansAdr > 1 ? 's' : ''} pour la livraison.</p>` : ''}
-    <div class="row"><button class="btn small" type="button" data-act="pcListe">📋 La liste (${ouv.length})</button>${ouv.length ? '<button class="btn small" type="button" data-act="pcTournee">🚚 Tournée de livraison</button>' : ''}</div></div>`;
+    <div class="row"><button class="btn small" type="button" data-act="pcListe">📋 La liste (${ouv.length})</button>${ouv.length ? '<button class="btn small" type="button" data-act="pcTournee">🚚 Tournée de livraison</button><button class="btn small primary" type="button" data-act="pcPreparer">📦 Préparer et imprimer</button><button class="btn small" type="button" data-act="pcRoute">🚚 En route</button>' : ''}${twA.length ? `<button class="btn small" type="button" data-act="pcTwintListe">📱 TWINT attendus (${twA.length})</button>` : ''}</div></div>`;
 }
 
 /* ---------- La liste ---------- */
@@ -68,6 +69,7 @@ function pcFeuille(k, garder) {
   const optP = (v) => `<option value="">Choisir…</option>${ps.map((x) => { const st = typeof stockDe === 'function' ? stockDe(x.key) : null, libre = st == null ? '' : ` · libre ${fmtQty(r2(num(st) - (res[x.key] || 0)))}`; return `<option value="${esc(x.key)}"${x.key === v ? ' selected' : ''}>${esc(x.nom)}${esc(libre)}</option>`; }).join('')}`;
   openSheet(`${sheetHead(k ? 'Précommande' : 'Nouvelle précommande', p ? `${p.statut === 'livree' ? 'livrée' : p.statut === 'annulee' ? 'annulée' : 'à livrer'} · notée par ${nomDe(p.creePar)}` : '')}
     <form class="sbody form" data-form="pc" id="pc-form"><input type="hidden" name="key" value="${esc(k || '')}">
+    ${p && p.factureVente && DB.get(p.factureVente) ? `<p class="pc-alerte">🧾 Facture ${esc(DB.get(p.factureVente).numero || '')} déjà faite${p.no ? ` (commande n° ${p.no})` : ''} : si tu changes les quantités, corrige aussi la facture.</p>` : p && p.no ? `<p class="hint">Commande n° ${p.no}</p>` : ''}
     ${sel('pc-contact', 'Pour qui', o.contactId, [['', '➕ Nouveau contact…']].concat(cl.map((x) => [x.key, displayName(x)])), { name: 'contactId' })}
     <div id="pc-nouveau"${o.contactId ? ' hidden' : ''}><div class="grid2">${inp('pc-nom', 'Nom', '', { name: 'nom', attrs: { placeholder: 'Prénom Nom' } })}${inp('pc-tel', 'Téléphone', '', { name: 'tel', type: 'tel' })}</div></div>
     <div class="field"><span class="flabel">Adresse de livraison</span>
@@ -230,7 +232,7 @@ ACTIONS.pcTournee = () => {
   openSheet(`${sheetHead('🚚 Tournée de livraison', `${l.length} arrêt${l.length > 1 ? 's' : ''} · à charger : ${aChargerTxt(l).replace(/<[^>]+>/g, '')}`)}<div class="sbody" data-tournee="1">
     <p class="hint">Départ : ${esc(departTxt() || 'adresse de la ferme à remplir dans Réglages')}. ${T.calculeLe ? `Ordre calculé le ${fmtDate(String(T.calculeLe).slice(0, 10))} (≈ ${Math.round(num(T.km) * 1.3)} km).` : 'Rangé par NPA et par rue ; « Calculer » cherche le trajet le plus court.'}</p>
     ${sansAdr ? `<p class="pc-alerte">⚠️ ${sansAdr} adresse${sansAdr > 1 ? 's' : ''} manquante${sansAdr > 1 ? 's' : ''} : touche le nom pour la compléter.</p>` : ''}
-    <div class="row"><button class="btn primary small" type="button" data-act="pcCalculer">📍 Calculer le meilleur ordre</button><button class="btn small" type="button" data-act="pcImprimer">🖨 Imprimer la feuille</button>${T.calculeLe ? '<button class="btn small" type="button" data-act="pcOrdreNpa">Ranger par NPA</button>' : ''}</div>
+    <div class="row"><button class="btn primary small" type="button" data-act="pcCalculer">📍 Calculer le meilleur ordre</button><button class="btn small" type="button" data-act="pcImprimer">🖨 Imprimer la feuille</button><button class="btn small" type="button" data-act="pcPreparer">📦 Préparer</button><button class="btn small primary" type="button" data-act="pcRoute">🚚 Partir en livraison</button>${T.calculeLe ? '<button class="btn small" type="button" data-act="pcOrdreNpa">Ranger par NPA</button>' : ''}</div>
     <ol class="pc-tournee">${l.map((p, i) => { const c = contactPc(p) || {}, ok = adresseOk(c), tel = String(c.telephone || '').match(/\+?\d[\d\s]{7,}\d/);
       return `<li><div class="pc-arret"><button type="button" class="pc-nom" data-act="pcEdit" data-key="${esc(p.key)}"><b>${esc(nomContactPc(p))}</b></button>${tel ? ` <a class="hint" href="tel:${esc(tel[0].replace(/[^+\d]/g, ''))}">${esc(c.telephone)}</a>` : ''}${typeof canauxCourt === 'function' && canauxCourt(c) ? ` <span class="hint" title="Moyens de contact préférés">${canauxCourt(c)}</span>` : ''}
         <div>${ok ? esc(adresseTxt(c)) : '<span class="bad">⚠️ adresse manquante</span>'}</div>

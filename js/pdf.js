@@ -40,20 +40,25 @@ function svgCanvas() {
     text(s, x, y, o = {}) { const a = o.align === 'right' ? 'end' : o.align === 'center' ? 'middle' : 'start'; parts.push(`<text x="${x.toFixed(2)}" y="${y.toFixed(2)}" font-size="${((o.size || 10) * PT).toFixed(3)}" font-weight="${o.bold ? 700 : 400}" text-anchor="${a}">${esc(s)}</text>`); },
     line(x1, y1, x2, y2, o = {}) { parts.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#000" stroke-width="${o.w || 0.2}"${o.dash ? ' stroke-dasharray="1 1"' : ''}/>`); },
     rect(x, y, w, h, o = {}) { parts.push(`<rect x="${x.toFixed(3)}" y="${y.toFixed(3)}" width="${w.toFixed(3)}" height="${h.toFixed(3)}" fill="${o.fill || '#000'}"/>`); },
+    cadre(x, y, w, h, o = {}) { parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="#000" stroke-width="${o.w || 0.3}" rx="${o.r || 0}"/>`); },
+    image(src, x, y, w, h) { parts.push(`<image href="${esc(src)}" x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"/>`); },
     svg() { return `<svg viewBox="0 0 210 297" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Aperçu de la facture"><rect width="210" height="297" fill="#fff"/><g font-family="Helvetica, Arial, sans-serif" fill="#000">${parts.join('')}</g></svg>`; },
   };
 }
-function pdfCanvas() {
-  const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
+/* Une page A4 ; avec doc : la page suivante d'un document de plusieurs pages */
+function pdfCanvas(docExistant) {
+  const doc = docExistant || new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
   doc.setTextColor(0, 0, 0); doc.setDrawColor(0, 0, 0);
   return {
     doc,
     text(s, x, y, o = {}) { doc.setFont('helvetica', o.bold ? 'bold' : 'normal'); doc.setFontSize(o.size || 10); doc.text(String(s), x, y, { align: o.align || 'left' }); },
     line(x1, y1, x2, y2, o = {}) { doc.setLineWidth(o.w || 0.2); doc.setLineDashPattern(o.dash ? [1, 1] : [], 0); doc.line(x1, y1, x2, y2); doc.setLineDashPattern([], 0); },
     rect(x, y, w, h, o = {}) { doc.setFillColor(o.fill === '#fff' ? '#FFFFFF' : '#000000'); doc.rect(x, y, w, h, 'F'); },
+    cadre(x, y, w, h, o = {}) { doc.setLineWidth(o.w || 0.3); if (o.r) doc.roundedRect(x, y, w, h, o.r, o.r, 'S'); else doc.rect(x, y, w, h, 'S'); },
+    image(src, x, y, w, h) { try { doc.addImage(src, /^data:image\/jpe?g/i.test(src) ? 'JPEG' : 'PNG', x, y, w, h); } catch (e) { /* image illisible : la page reste sans */ } },
   };
 }
-function drawQR(cv, text, x, y, size) {
+function drawQR(cv, text, x, y, size, croix = true) {
   const qr = window.qrcode(0, 'M');
   qr.addData(unescape(encodeURIComponent(text)), 'Byte'); qr.make();
   const n = qr.getModuleCount(), m = size / n;
@@ -63,6 +68,7 @@ function drawQR(cv, text, x, y, size) {
       if (qr.isDark(r, c)) { let c2 = c; while (c2 < n && qr.isDark(r, c2)) c2++; cv.rect(x + c * m, y + r * m, (c2 - c) * m + 0.02, m + 0.02, { fill: '#000' }); c = c2; } else c++;
     }
   }
+  if (!croix) return;
   const cx = x + size / 2, cy = y + size / 2;
   cv.rect(cx - 3.5, cy - 3.5, 7, 7, { fill: '#fff' }); cv.rect(cx - 3.1, cy - 3.1, 6.2, 6.2, { fill: '#000' });
   cv.rect(cx - 0.6, cy - 1.95, 1.2, 3.9, { fill: '#fff' }); cv.rect(cx - 1.95, cy - 0.6, 3.9, 1.2, { fill: '#fff' });
@@ -93,7 +99,7 @@ function drawInvoice(cv, inv) {
   const nL = inv.lignes.length, pas = nL > 6 ? Math.max(3.4, 37 / nL) : 6.2, fs = nL > 6 ? (pas < 4.2 ? 7.8 : 8.6) : 9.5;
   for (const l of inv.lignes) {
     cv.text(trunc(l.designation, 46), 20, rowY, { size: fs });
-    cv.text(fmtQty(l.quantite) + ' ' + (l.unite || ''), 128, rowY, { size: fs, align: 'right' });
+    cv.text(fmtQty(l.quantite) + ' ' + (l.unite === 'pièce' ? 'pc' : l.unite || ''), 128, rowY, { size: fs, align: 'right' });
     cv.text(money(l.prix), 158, rowY, { size: fs, align: 'right' });
     cv.text(money(r2(num(l.quantite) * num(l.prix))), 190, rowY, { size: fs, align: 'right' });
     rowY += pas;
@@ -144,6 +150,55 @@ function drawInvoice(cv, inv) {
   for (const l of debtor) { cv.text(trunc(l, 40), 118, b, { size: 10 }); b += 4.2; }
 }
 function invoiceSvg(inv) { const cv = svgCanvas(); try { drawInvoice(cv, inv); } catch (e) { return `<p class="empty">Aperçu indisponible : ${esc(e.message)}</p>`; } return cv.svg(); }
+/* ---------- Fiche d'une commande livrée (précommandes) : TWINT, espèces, ou « à choisir » ----------
+   L'adresse au même endroit que sur la facture : visible dans la fenêtre d'une enveloppe C5 ou C5/6 (fenêtre à droite).
+   d = { emetteur, client, lignes, total, date, no, mode: 'twint' | 'especes' | '', twintImg (image du QR TWINT), tel (pour le message), waLien } */
+function drawFichePc(cv, d) {
+  const E = d.emetteur || {}, C = d.client || {};
+  cv.text(E.nom || '', 20, 24, { size: 18, bold: true });
+  let y = 30.5;
+  for (const l of [street(E), place(E), E.telephone, E.email].filter(Boolean)) { cv.text(l, 20, y, { size: 9 }); y += 4.2; }
+  let ry = 52;
+  cv.text(trunc(C.nom || '', 44), 118, ry, { size: 10.5, bold: true }); ry += 5;
+  for (const l of [street(C), place(C)].filter(Boolean)) { cv.text(trunc(l, 46), 118, ry, { size: 10 }); ry += 4.6; }
+  cv.text('Votre commande' + (d.no ? ' n° ' + d.no : ''), 20, 92, { size: 15, bold: true });
+  cv.text('Livrée le ' + fmtDate(d.date), 20, 99, { size: 9 });
+  const ty = 110;
+  cv.text('Désignation', 20, ty, { size: 8.5, bold: true }); cv.text('Quantité', 128, ty, { size: 8.5, bold: true, align: 'right' });
+  cv.text('Prix unitaire', 158, ty, { size: 8.5, bold: true, align: 'right' }); cv.text('Montant CHF', 190, ty, { size: 8.5, bold: true, align: 'right' });
+  cv.line(20, ty + 2, 190, ty + 2, { w: 0.3 });
+  let rowY = ty + 7.5;
+  for (const l of d.lignes || []) {
+    cv.text(trunc(l.designation, 46), 20, rowY, { size: 9.5 }); cv.text(fmtQty(l.quantite) + ' ' + (l.unite === 'pièce' ? 'pc' : l.unite || ''), 128, rowY, { size: 9.5, align: 'right' });
+    cv.text(money(l.prix), 158, rowY, { size: 9.5, align: 'right' }); cv.text(money(r2(num(l.quantite) * num(l.prix))), 190, rowY, { size: 9.5, align: 'right' }); rowY += 6.2;
+  }
+  cv.line(120, rowY - 2.6, 190, rowY - 2.6, { w: 0.3 });
+  cv.text('Total CHF', 158, rowY + 3, { size: 10.5, bold: true, align: 'right' }); cv.text(money(d.total), 190, rowY + 3, { size: 10.5, bold: true, align: 'right' });
+  const by = Math.max(rowY + 16, 160), msg = `Payé : commande n° ${d.no || '?'}, CHF ${money(d.total)}, ${C.nom || ''}`;
+  if (d.mode === 'especes') {
+    cv.cadre(20, by, 170, 34, { r: 2 });
+    cv.text('À payer en espèces à la livraison', 26, by + 10, { size: 13, bold: true });
+    cv.text('CHF ' + money(d.total), 184, by + 10, { size: 16, bold: true, align: 'right' });
+    cv.text('Reçu le :', 26, by + 25, { size: 9 }); cv.line(42, by + 25, 92, by + 25, { w: 0.3 });
+    cv.text('par :', 100, by + 25, { size: 9 }); cv.line(110, by + 25, 184, by + 25, { w: 0.3 });
+  } else {
+    cv.cadre(20, by, 170, 92, { r: 2 });
+    cv.text(d.mode === 'twint' ? 'À payer par TWINT' : 'À payer par TWINT (ou en espèces à la livraison)', 26, by + 10, { size: 13, bold: true });
+    cv.text('CHF ' + money(d.total), 184, by + 10, { size: 16, bold: true, align: 'right' });
+    if (d.twintImg) cv.image(d.twintImg, 26, by + 16, 52, 52); else cv.text('(QR TWINT : à ajouter dans l\'app)', 26, by + 40, { size: 8 });
+    let ty2 = by + 22; const x2 = 86;
+    const pas = (t, o = {}) => { cv.text(t, x2, ty2, Object.assign({ size: 10 }, o)); ty2 += o.gap || 6; };
+    pas('1.  Ouvrez l\'app TWINT et scannez ce code.');
+    pas('2.  Montant à entrer :', { gap: 7 }); cv.text('CHF ' + money(d.total), x2 + 8, ty2, { size: 15, bold: true }); ty2 += 10;
+    pas('3.  Envoyez-nous un message une fois payé,', { gap: 4.6 }); pas('     pour qu\'on relie votre paiement à votre commande :', { gap: 6 });
+    if (d.tel) pas('     WhatsApp ou SMS au ' + d.tel, { bold: true, gap: 5.4 });
+    pas('     « ' + trunc(msg, 62) + ' »', { size: 9, gap: 6 });
+    if (d.waLien) { drawQR(cv, d.waLien, 26, by + 70, 18, false); cv.text('Scannez pour écrire le message', 47, by + 78, { size: 8.5 }); cv.text('WhatsApp tout prêt.', 47, by + 82.5, { size: 8.5 }); }
+    if (d.mode !== 'twint') cv.text('Vous préférez les espèces ? Payez simplement à la personne qui livre.', 47, by + 88, { size: 8.5 });
+  }
+  cv.text('Merci beaucoup !', 20, 282, { size: 10, bold: true });
+  cv.text([E.nom, E.telephone, E.email].filter(Boolean).join(' · '), 20, 287, { size: 8 });
+}
 function invoicePdfBlob(inv) { const cv = pdfCanvas(); drawInvoice(cv, inv); return cv.doc.output('blob'); }
 function invoiceFileName(inv) { return `Facture ${inv.numero} ${inv.client.nom}`.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() + '.pdf'; }
 

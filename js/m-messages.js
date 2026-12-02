@@ -656,8 +656,8 @@ function twintMailHtml(m) {
   if (r && String(tw.utilise).startsWith('fac:')) return `<p class="twint-fait">✓ Facture ${esc(r.numero || '')} payée par TWINT (${chf(r.total)})</p>`;
   if (r) return `<p class="twint-fait">✓ Enregistré : ${chf(r.montant)} · ${esc(estVenteDirecte(r) ? 'vente directe' : 'autre vente')}${r.remarque && /tout seul/.test(r.remarque) ? ' (tout seul)' : ''} <a href="#" data-act="recEdit" data-key="${esc(tw.utilise)}">voir</a></p>`;
   if (m.twAttente) {
-    const fs = (m.twAttente.factures || []).map((k) => Object.assign({ key: k }, DB.get(k) || {})).filter((f) => f.numero && f.statut === 'ouverte');
-    if (fs.length) return `<div class="twint-acts"><p class="hint">💳 <b>${chf(m.twAttente.montant)}</b> par TWINT : c'est le montant ${fs.length > 1 ? 'de ces factures ouvertes' : 'd\'une facture ouverte'}. C'est elle ?</p><div class="row">${fs.map((f) => `<button class="btn small primary" type="button" data-act="twFacture" data-key="${esc(m.key)}" data-fac="${esc(f.key)}">Oui : ${esc(f.numero)} · ${esc((f.client && f.client.nom) || '')}</button>`).join('')}<button class="btn small" type="button" data-act="twMail" data-key="${esc(m.key)}" data-quoi="self">Non, vente directe</button><button class="btn small" type="button" data-act="twMail" data-key="${esc(m.key)}" data-quoi="autre">Non, autre vente</button></div></div>`;
+    const fs = (m.twAttente.factures || []).map((k) => Object.assign({ key: k }, DB.get(k) || {})).filter((f) => (f.numero || f.attenteTwint) && f.statut === 'ouverte');
+    if (fs.length) return `<div class="twint-acts"><p class="hint">💳 <b>${chf(m.twAttente.montant)}</b> par TWINT : c'est le montant ${fs.length > 1 ? 'de ces factures ouvertes' : 'd\'une facture ouverte'}. C'est elle ?</p><div class="row">${fs.map((f) => `<button class="btn small primary" type="button" data-act="twFacture" data-key="${esc(m.key)}" data-fac="${esc(f.key)}">Oui : ${esc(f.numero || 'commande ' + ((DB.get(f.precommande) || {}).no || ''))} · ${esc((f.client && f.client.nom) || '')}</button>`).join('')}<button class="btn small" type="button" data-act="twMail" data-key="${esc(m.key)}" data-quoi="self">Non, vente directe</button><button class="btn small" type="button" data-act="twMail" data-key="${esc(m.key)}" data-quoi="autre">Non, autre vente</button></div></div>`;
   }
   const mt = montantDansTexte((m.objet || '') + ' ' + (m.extrait || ''));
   return `<div class="row twint-acts"><span class="hint">💳 Paiement TWINT${mt ? ' de <b>' + chf(mt) + '</b>' : ''} :</span><button class="btn small" type="button" data-act="twMail" data-key="${esc(m.key)}" data-quoi="self">Enregistrer comme vente directe</button><button class="btn small" type="button" data-act="twMail" data-key="${esc(m.key)}" data-quoi="autre">Enregistrer comme autre vente</button></div>`;
@@ -700,7 +700,7 @@ const TW_AUTO_DEPUIS = '2026-11-12';
    Pas : une annulation, un remboursement, un décompte (versement de TWINT sur le compte). */
 const estPaiementTwint = (m) => estMailTwint(m) && /re[çc]u|recevoir|transaction|paiement|payment|zahlung|erhalten|bezahlt|pagamento|transazione/i.test((m.objet || '') + ' ' + (m.extrait || ''))
   && !/annul|rembours|storn|gutschrift|r[üu]ckerstatt|refund|d[ée]compte|abrechnung|auszahlung|versement|[ée]chou|refus/i.test(m.objet || '');
-const facturesOuvertesDe = (mt) => (typeof factures === 'function' ? factures() : []).filter((f) => f.numero && f.statut === 'ouverte' && Math.abs(r2(f.total) - mt) < 0.005);
+const facturesOuvertesDe = (mt) => (typeof factures === 'function' ? factures() : []).filter((f) => (f.numero || f.attenteTwint) && f.statut === 'ouverte' && Math.abs(r2(f.total) - mt) < 0.005);
 let twAutoEnCours = false;
 async function twintAuto() {
   if (twAutoEnCours || !Sync.me || typeof mails !== 'function') return; twAutoEnCours = true;
@@ -743,11 +743,11 @@ setTimeout(twintAuto, 3000);
 ACTIONS.twFacture = (el) => {
   const k = el.dataset.key, m = DB.get(k), f = DB.get(el.dataset.fac); if (!m || !f) return;
   const date = jourDuMail(m), id = String(k).replace(/^mail:/, '').replace(/[^\w-]/g, '');
-  DB.put(el.dataset.fac, Object.assign({}, f, { statut: 'payee', payeeLe: date, payeePar: 'twint', encaissePar: titulaireCompte() || Sync.me || '' }));
+  DB.put(el.dataset.fac, Object.assign({}, f, { statut: 'payee', payeeLe: date, payeePar: 'twint', encaissePar: titulaireCompte() || Sync.me || '', attenteTwint: false }));
   DB.put('tw:twm-' + id, { cle: 'mail:' + k, src: 'mail', mail: k, date, montant: r2(f.total), ref: f.numero || '', texte: (m.twAttente && m.twAttente.payeur) || m.objet || '', utilise: el.dataset.fac, importe: new Date().toISOString(), par: Sync.me || '' });
   DB.put(k, Object.assign({}, DB.get(k), { statut: 'traite', traitePar: Sync.me || '', twAttente: null }));
   if (!LOCAL_MODE) boite(k, 'lu').catch(() => {});
-  toast(`Facture ${f.numero} payée par TWINT le ${fmtDateCourt(date)}.`, 5000);
+  toast(`${f.numero ? 'Facture ' + f.numero : (f.client && f.client.nom) || 'Vente'} payée par TWINT le ${fmtDateCourt(date)}.`, 5000);
 };
 
 const ouvrirWebmail = () => { try { window.open(cfgMails().webmail, '_blank', 'noopener'); } catch (e) { /* */ } };

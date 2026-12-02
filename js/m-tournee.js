@@ -1,0 +1,221 @@
+/* Gamins de Talus — aide à la facturation et à la livraison des précommandes (sachets de la Saint-Nicolas…).
+   1. Préparer : la liste de ce qui manque (adresses, paiement, QR TWINT), les factures à créer, ce qu'il faut charger,
+      et un seul PDF avec une page par client, dans l'ordre de la tournée, l'adresse dans la fenêtre de l'enveloppe :
+      facture (QR-facture) · fiche TWINT (QR TWINT de la ferme + montant + message à envoyer) · fiche espèces.
+   2. En route : un client après l'autre, avec sa check-list (sachets, enveloppe, argent), l'itinéraire et le téléphone.
+   3. Après : les paiements TWINT attendus (reliés aux mails TWINT quand le montant correspond), « Payé » ou rappel.
+   pcmd: reçoit no (numéro de commande, pour le message de paiement) et factureVente (la facture faite d'avance).
+   Une vente « TWINT attendu » : fac: { statut: 'ouverte', attenteTwint: true, precommande } jusqu'au paiement.
+   cfg:twintqr = { img: dataURL (le QR TWINT de la ferme, réduit), tel (numéro pour les messages) }. */
+'use strict';
+
+const TR = { coches: (() => { try { return JSON.parse(ls.get('gdt.tournee.coches') || '{}'); } catch (e) { return {}; } })(), plusTard: [] };
+const cfgTwintQr = () => DB.get('cfg:twintqr') || {};
+const telMessages = () => cfgTwintQr().tel || cfg().telephone || '';
+const garderCoches = () => ls.set('gdt.tournee.coches', JSON.stringify(TR.coches));
+/* Le numéro de commande : donné une fois pour toutes (il figure sur la fiche et dans le message du client) */
+function noPc(k) {
+  const p = DB.get(k); if (!p) return ''; if (p.no) return p.no;
+  const no = precommandes().reduce((m, x) => Math.max(m, num(x.no)), 0) + 1; DB.put(k, Object.assign({}, p, { no })); return no;
+}
+const factureDe = (p) => (p.factureVente && DB.get(p.factureVente)) || null;
+const venteDe = (p) => (p.vente && DB.get(p.vente)) || null;
+/* Les ventes de précommandes dont le TWINT n'est pas encore arrivé */
+const twintAttendus = () => (typeof factures === 'function' ? factures() : []).filter((f) => f.attenteTwint && f.statut === 'ouverte');
+
+/* ---------- 1. Préparer ---------- */
+ACTIONS.pcPreparer = () => {
+  const l = ordreTournee(); if (!l.length) { toast('Rien à livrer.'); return; }
+  const sansAdr = l.filter((p) => !adresseOk(contactPc(p))), sansPaie = l.filter((p) => !paiementPc(p));
+  const aFact = l.filter((p) => paiementPc(p) === 'facture' && !factureDe(p)), faites = l.filter((p) => factureDe(p));
+  const factSansNpa = aFact.filter((p) => { const c = contactPc(p) || {}; return !c.npa || !c.localite; });
+  const besoinQr = l.some((p) => paiementPc(p) !== 'facture' && paiementPc(p) !== 'especes'), qr = cfgTwintQr(), T = cfgTournee();
+  const ok = (b) => (b ? '✅' : '⚠️');
+  const ligne = (b, titre, detail, act) => `<div class="prep-l${b ? '' : ' a-faire'}"><span class="prep-i">${ok(b)}</span><div><b>${titre}</b>${detail ? `<div class="hint">${detail}</div>` : ''}${act || ''}</div></div>`;
+  openSheet(`${sheetHead('📦 Préparer la tournée', `${l.length} client${l.length > 1 ? 's' : ''} · ${chf(l.reduce((a, p) => a + totalPc(p), 0))}`)}<div class="sbody prep">
+    ${ligne(!sansAdr.length, sansAdr.length ? `${sansAdr.length} adresse${sansAdr.length > 1 ? 's' : ''} manquante${sansAdr.length > 1 ? 's' : ''}` : 'Toutes les adresses', sansAdr.map((p) => `<button class="btn link small" type="button" data-act="pcEdit" data-key="${esc(p.key)}">${esc(nomContactPc(p))}</button>`).join(' '))}
+    ${ligne(!sansPaie.length, sansPaie.length ? `${sansPaie.length} sans moyen de paiement` : 'Le paiement de chacun est noté', sansPaie.length ? `Ils recevront une fiche « TWINT ou espèces ». ${sansPaie.map((p) => `<button class="btn link small" type="button" data-act="pcEdit" data-key="${esc(p.key)}">${esc(nomContactPc(p))}</button>`).join(' ')}` : `${l.filter((p) => paiementPc(p) === 'twint').length} TWINT · ${l.filter((p) => paiementPc(p) === 'facture').length} sur facture · ${l.filter((p) => paiementPc(p) === 'especes').length} espèces`)}
+    ${besoinQr ? ligne(!!qr.img, qr.img ? 'QR TWINT de la ferme' : 'Ajouter le QR TWINT de la ferme', `${qr.img ? `<img class="prep-qr" src="${esc(qr.img)}" alt="QR TWINT"> ` : 'Une capture ou une photo du QR code TWINT (app TWINT Business, ou l\'autocollant du stand). '}Messages au ${esc(telMessages() || '— (numéro à remplir)')}.`, `<div class="row"><label class="btn small">${qr.img ? 'Changer l\'image' : '📷 Choisir l\'image'}<input type="file" accept="image/*" data-twintqr hidden></label><button class="btn link small" type="button" data-act="pcTelMessages">Numéro pour les messages</button></div>`) : ''}
+    ${aFact.length || faites.length ? ligne(!aFact.length, aFact.length ? `${aFact.length} facture${aFact.length > 1 ? 's' : ''} à créer` : `${faites.length} facture${faites.length > 1 ? 's' : ''} prête${faites.length > 1 ? 's' : ''}`, aFact.length ? `Numérotées, datées d'aujourd'hui, avec le QR-facture ; le stock baisse dès maintenant.${factSansNpa.length ? ` <b class="err">Il manque le NPA ou la localité de ${factSansNpa.map((p) => esc(nomContactPc(p))).join(', ')}.</b>` : ''}` : faites.map((p) => esc(factureDe(p).numero)).join(', '), aFact.length ? `<div class="row"><button class="btn small primary" type="button" data-act="pcCreerFactures">🧾 Créer les ${aFact.length} facture${aFact.length > 1 ? 's' : ''}</button></div>` : '') : ''}
+    ${ligne(!!T.calculeLe, T.calculeLe ? `Ordre de la tournée calculé (≈ ${Math.round(num(T.km) * 1.3)} km)` : 'Ordre de la tournée : par NPA et par rue', '', `<div class="row"><button class="btn small" type="button" data-act="pcTournee">🚚 Voir / calculer l'ordre</button></div>`)}
+    ${ligne(true, 'À charger', aChargerTxt(l))}
+    <div class="prep-fin">
+      <button class="btn primary" type="button" data-act="pcImprimerTout">🖨 Imprimer les enveloppes (${l.length} page${l.length > 1 ? 's' : ''})</button>
+      <button class="btn" type="button" data-act="pcImprimer">📋 Feuille de tournée</button>
+      <button class="btn primary" type="button" data-act="pcRoute">🚚 Partir en livraison</button></div>
+    <p class="hint">Les pages sortent dans l'ordre de la tournée : plie en trois et glisse dans une enveloppe C5/6 (ou plie en deux pour une C5) à fenêtre à droite, l'adresse apparaît dans la fenêtre. Facture : QR-facture habituel. TWINT : le QR de la ferme, le montant, et un QR qui prépare le message WhatsApp « Payé ».</p></div>`);
+};
+ACTIONS.pcTelMessages = () => {
+  openSheet(`${sheetHead('Numéro pour les messages', 'Sur les fiches TWINT')}<form class="sbody form" data-form="pcTelMessages">
+    ${inp('pc-telm', 'WhatsApp / SMS', telMessages(), { name: 'tel', attrs: { inputmode: 'tel', placeholder: '079 …' }, sub: 'Les clients y envoient « Payé » après leur paiement TWINT. Par défaut : le téléphone des Réglages.' })}
+    <div class="row-end"><button class="btn primary" type="submit">Enregistrer</button></div></form>`);
+};
+FORMS.pcTelMessages = (v) => { DB.put('cfg:twintqr', Object.assign({}, cfgTwintQr(), { tel: String(v.tel || '').trim() })); ACTIONS.pcPreparer(); };
+/* L'image du QR TWINT : réduite (≤ 600 px) et gardée dans les données de l'app */
+document.addEventListener('change', (e) => {
+  const i = e.target; if (!i.matches || !i.matches('input[data-twintqr]') || !i.files || !i.files[0]) return;
+  const f = i.files[0], img = new Image(), url = URL.createObjectURL(f);
+  img.onload = () => {
+    const k = Math.min(1, 600 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+    DB.put('cfg:twintqr', Object.assign({}, cfgTwintQr(), { img: c.toDataURL('image/png'), le: new Date().toISOString() }));
+    toast('QR TWINT enregistré.'); ACTIONS.pcPreparer();
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); toast('Image illisible.'); };
+  img.src = url;
+});
+
+/* Les factures des clients « sur facture » : faites d'avance (pour les mettre dans l'enveloppe) */
+function creerFacturePc(k) {
+  const p = DB.get(k); if (!p || factureDe(p)) return factureDe(p);
+  const c = DB.get(p.contactId); if (!c || !c.npa || !c.localite) return null;
+  const sauv = JSON.parse(JSON.stringify(draftF)), date = todayISO();
+  viderBrouillon(); Object.assign(draftF, { clientId: p.contactId, facture: true, stock: true, paiement: 'virement', moyen: 'virement', date, livraison: date }); draftF.lignes = lignesVentePc(p);
+  const d = factureDepuisBrouillon();
+  Object.keys(draftF).forEach((x) => delete draftF[x]); Object.assign(draftF, sauv);
+  if (d.example) return null;
+  const inv = Object.assign({}, d.inv, { lignes: d.lignes, cree: new Date().toISOString(), creePar: Sync.me || '', facture: true, stock: true, precommande: k, remarque: `Commande n° ${noPc(k)}` + (p.remarque ? ' · ' + p.remarque : '') });
+  inv.total = factureTotal(inv);
+  const key = 'fac:' + uid('f'); DB.put(key, inv); stockPourVente(key, inv);
+  DB.put(k, Object.assign({}, DB.get(k), { factureVente: key }));
+  return Object.assign({ key }, inv);
+}
+ACTIONS.pcCreerFactures = () => {
+  const pb = problemesReglages(false); if (pb.length) { toast('Réglages : il manque ' + pb.join(', '), 6000); return; }
+  const l = ordreTournee().filter((p) => paiementPc(p) === 'facture' && !factureDe(p)); let n = 0; const rates = [];
+  for (const p of l) { noPc(p.key); if (creerFacturePc(p.key)) n++; else rates.push(nomContactPc(p)); }
+  toast(`${n} facture${n > 1 ? 's' : ''} créée${n > 1 ? 's' : ''}.${rates.length ? ' Pas faites (adresse incomplète) : ' + rates.join(', ') : ''}`, 6000);
+  ACTIONS.pcPreparer();
+};
+
+/* Les données d'une fiche (TWINT / espèces / à choisir) */
+function donneesFiche(p) {
+  const c = contactPc(p) || {}, s = cfg(), tel = telMessages(), no = noPc(p.key), total = totalPc(p);
+  const lignes = lignesVentePc(p).map((l) => ({ designation: l.designation, quantite: num(l.quantite), unite: l.unite, prix: num(l.prix) }));
+  const telInt = typeof telInternational === 'function' ? telInternational(tel) : '';
+  const msg = `Bonjour, j'ai payé ma commande n° ${no} par TWINT (CHF ${money(total)}). ${displayName(c)}`;
+  return { emetteur: { nom: s.nom, rue: s.rue, numero: s.numero, npa: s.npa, localite: s.localite, telephone: s.telephone, email: s.email },
+    client: { nom: billName(c), rue: c.rue || '', numero: c.numero || '', npa: c.npa || '', localite: c.localite || '' },
+    lignes, total, date: todayISO(), no, mode: paiementPc(p), twintImg: cfgTwintQr().img || '', tel, waLien: telInt ? `https://wa.me/${telInt}?text=${encodeURIComponent(msg)}` : '' };
+}
+/* Un seul PDF, une page par client, dans l'ordre de la tournée */
+ACTIONS.pcImprimerTout = () => {
+  if (!window.jspdf) { toast("Le générateur PDF n'a pas pu se charger. Recharge la page."); return; }
+  const l = ordreTournee(); if (!l.length) return;
+  const manque = l.filter((p) => paiementPc(p) === 'facture' && !factureDe(p));
+  if (manque.length) { toast(`Crée d'abord ${manque.length > 1 ? 'les factures' : 'la facture'} (${manque.map(nomContactPc).join(', ')}).`, 6000); return; }
+  if (l.some((p) => ['twint', ''].includes(paiementPc(p))) && !cfgTwintQr().img) toast('Pas encore de QR TWINT : les fiches TWINT sortent sans.', 5000);
+  const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
+  l.forEach((p, i) => {
+    if (i) doc.addPage();
+    const cv = pdfCanvas(doc), f = factureDe(p);
+    if (f) drawInvoice(cv, f); else drawFichePc(cv, donneesFiche(p));
+  });
+  const blob = doc.output('blob'), nom = `Enveloppes tournée ${todayISO()}.pdf`;
+  const w = window.open(URL.createObjectURL(blob), '_blank');
+  if (!w) downloadFile(nom, blob);
+};
+
+/* ---------- 2. En route : un client après l'autre ---------- */
+const routeListe = () => { const l = ordreTournee(), plus = l.filter((p) => TR.plusTard.includes(p.key)); return l.filter((p) => !TR.plusTard.includes(p.key)).concat(plus); };
+function checkListe(p) {
+  const f = factureDe(p), m = paiementPc(p), tot = chf(totalPc(p)), items = (p.lignes || []).map((l, i) => [`l${i}`, `${qteTxt(l.qte, (DB.get(l.prod) || {}).unite)} ${esc((DB.get(l.prod) || { nom: '?' }).nom)}`]);
+  if (f) items.push(['env', `Enveloppe avec la facture ${esc(f.numero)} (${tot})`]);
+  else if (m === 'twint') items.push(['env', `Enveloppe avec la fiche TWINT (${tot} à payer)`]);
+  else if (m === 'especes') items.push(['env', `Enveloppe (fiche)`], ['cash', `Encaisser <b>${tot}</b> en espèces`]);
+  else items.push(['env', 'Enveloppe (fiche TWINT ou espèces)'], ['cash', `Demander : TWINT ou espèces (${tot})`]);
+  return items;
+}
+ACTIONS.pcRoute = () => {
+  const l = routeListe(), faites = precommandes().filter((p) => p.statut === 'livree' && p.livreeLe === todayISO());
+  if (!l.length) { pcRouteFin(faites); return; }
+  const p = l[0], c = contactPc(p) || {}, n = faites.length + 1, N = faites.length + l.length, m = paiementPc(p), f = factureDe(p);
+  const tel = String(c.telephone || '').match(/\+?\d[\d\s]{7,}\d/), ti = tel && typeof telInternational === 'function' ? telInternational(tel[0]) : '';
+  const co = TR.coches[p.key] || {}, items = checkListe(p);
+  const esp = faites.map(venteDe).filter((v) => v && v.payeePar === 'especes' && v.encaissePar === Sync.me).reduce((a, v) => a + num(v.total), 0);
+  const twA = twintAttendus().filter((v) => v.date === todayISO()).reduce((a, v) => a + num(v.total), 0);
+  const B = (act, t, cls = '', ex = '') => `<button class="btn ${cls}" type="button" data-act="${act}" data-key="${esc(p.key)}"${ex}>${t}</button>`;
+  const livrer = f ? B('pcRouteLivre', '✓ Livré', 'primary', ' data-m="facture"')
+    : m === 'twint' ? B('pcRouteLivre', '✓ Livré', 'primary', ' data-m="twintAttente"') + B('pcRouteLivre', '✓ Livré · payé TWINT sur place', '', ' data-m="twint"')
+    : m === 'especes' ? B('pcRouteLivre', '✓ Livré · espèces reçues', 'primary', ' data-m="especes"')
+    : m === 'facture' ? B('pcRouteLivre', '✓ Livré (facture faite maintenant)', 'primary', ' data-m="facture"')
+    : B('pcRouteLivre', '💵 Livré · espèces', 'primary', ' data-m="especes"') + B('pcRouteLivre', '📱 Livré · TWINT (fiche)', '', ' data-m="twintAttente"') + B('pcRouteLivre', '📱 Payé TWINT sur place', '', ' data-m="twint"');
+  openSheet(`${sheetHead(`🚚 ${n} / ${N} · ${nomContactPc(p)}`, l.length > 1 ? 'Ensuite : ' + nomContactPc(l[1]) : 'Dernier arrêt')}<div class="sbody route">
+    <div class="route-prog"><span style="width:${Math.round(((n - 1) / N) * 100)}%"></span></div>
+    <div class="route-adr">${adresseOk(c) ? `<b>${esc(street(c))}</b><br>${esc(place(c))}` : '<span class="bad">⚠️ adresse manquante</span>'}</div>
+    <div class="row">${adresseOk(c) ? `<a class="btn small primary" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${encodeURIComponent(adresseTxt(c))}">📍 Y aller</a>` : ''}${tel ? `<a class="btn small" href="tel:+${esc(ti)}">📞 Appeler</a><a class="btn small" href="sms:+${esc(ti)}">💬 SMS</a><a class="btn small" target="_blank" rel="noopener" href="https://wa.me/${esc(ti)}">🟢 WhatsApp</a>` : ''}</div>
+    ${p.remarque ? `<p class="route-rem">📝 ${esc(p.remarque)}</p>` : ''}
+    <div class="route-check">${items.map(([id, t]) => `<label class="row"><input type="checkbox" data-route-coche="${esc(p.key)}|${id}"${co[id] ? ' checked' : ''}> <span>${t}</span></label>`).join('')}</div>
+    <div class="route-act">${livrer}</div>
+    <div class="row">${B('pcRouteDepose', '📦 Absent : déposé')}${l.length > 1 ? B('pcRoutePlusTard', '⏭ Plus tard') : ''}</div>
+    <p class="hint">Aujourd'hui : ${faites.length} livré${faites.length > 1 ? 's' : ''} · 💵 tu as encaissé ${chf(esp)} · 📱 TWINT attendus ${chf(twA)} · reste à charger : ${aChargerTxt(l)}</p></div>`);
+};
+document.addEventListener('change', (e) => {
+  const v = e.target.dataset && e.target.dataset.routeCoche; if (!v) return; const [k, id] = v.split('|');
+  TR.coches[k] = Object.assign({}, TR.coches[k] || {}, { [id]: e.target.checked }); garderCoches();
+});
+ACTIONS.pcRoutePlusTard = (el) => { TR.plusTard = TR.plusTard.filter((k) => k !== el.dataset.key).concat([el.dataset.key]); ACTIONS.pcRoute(); };
+/* Livré : la vente est enregistrée selon le paiement. En espèces : c'est toi qui as l'argent. */
+function livrerPc(k, m, depose) {
+  const p = DB.get(k); if (!p) return null; noPc(k);
+  if (m === 'facture') {
+    const f = factureDe(DB.get(k)) || creerFacturePc(k);
+    if (!f) { toast('Facture impossible (adresse incomplète ou réglages) : la vente s\'ouvre.'); closeSheet(); pcVersVente(k, true); return null; }
+    DB.put(k, Object.assign({}, DB.get(k), { statut: 'livree', vente: f.key || p.factureVente, moyen: 'facture', livreeLe: todayISO(), depose: !!depose }));
+    return f;
+  }
+  const moyen = m === 'twintAttente' ? 'plustard' : m, v = pcLivrerDirect(k, moyen), q = DB.get(k);
+  const vk = q && q.vente;
+  if (vk && m === 'especes') DB.put(vk, Object.assign({}, DB.get(vk), { encaissePar: Sync.me || DB.get(vk).encaissePar }));
+  if (vk && m === 'twintAttente') { DB.put(vk, Object.assign({}, DB.get(vk), { attenteTwint: true, remarque: `Commande n° ${noPc(k)} · TWINT attendu` })); DB.put(k, Object.assign({}, DB.get(k), { moyen: 'twint (attendu)' })); }
+  if (depose) DB.put(k, Object.assign({}, DB.get(k), { depose: true }));
+  return v;
+}
+ACTIONS.pcRouteLivre = (el) => {
+  const k = el.dataset.key, p = DB.get(k), m = el.dataset.m; if (!p) return;
+  if (!livrerPc(k, m)) return;
+  delete TR.coches[k]; garderCoches(); TR.plusTard = TR.plusTard.filter((x) => x !== k);
+  toast(`${nomContactPc(p)} : livré${m === 'especes' ? `, ${chf(totalPc(p))} en espèces` : m === 'twint' ? ', payé TWINT' : m === 'twintAttente' ? ', TWINT attendu' : ', facture remise'}.`, 3500);
+  ACTIONS.pcRoute();
+};
+/* Absent : on dépose. Les espèces ne peuvent pas être encaissées : la vente reste à encaisser (TWINT attendu si une fiche TWINT est dans l'enveloppe). */
+ACTIONS.pcRouteDepose = (el) => {
+  const k = el.dataset.key, p = DB.get(k); if (!p) return; const m = paiementPc(p);
+  livrerPc(k, factureDe(p) || m === 'facture' ? 'facture' : m === 'especes' ? 'plustard' : 'twintAttente', true);
+  delete TR.coches[k]; garderCoches(); TR.plusTard = TR.plusTard.filter((x) => x !== k);
+  toast(`${nomContactPc(p)} : déposé${m === 'especes' ? ' · reste à encaisser (envoie-lui un message)' : ''}.`, 4500);
+  ACTIONS.pcRoute();
+};
+function pcRouteFin(faites) {
+  const vs = faites.map(venteDe).filter(Boolean), esp = {};
+  for (const v of vs) if (v.payeePar === 'especes') esp[v.encaissePar || '?'] = (esp[v.encaissePar || '?'] || 0) + num(v.total);
+  const twA = twintAttendus(), aEnc = vs.filter((v) => v.statut === 'ouverte' && !v.attenteTwint && !v.numero);
+  openSheet(`${sheetHead('🎉 Tournée terminée', `${faites.length} livraison${faites.length > 1 ? 's' : ''} aujourd'hui`)}<div class="sbody">
+    ${Object.keys(esp).length ? `<p>💵 Espèces : ${Object.entries(esp).map(([q, t]) => `<b>${chf(t)}</b> ${q === Sync.me ? 'chez toi' : 'chez ' + esc(nomDe(q))}`).join(' · ')}</p>` : ''}
+    ${vs.filter((v) => v.numero).length ? `<p>🧾 ${vs.filter((v) => v.numero).length} facture${vs.filter((v) => v.numero).length > 1 ? 's' : ''} remise${vs.filter((v) => v.numero).length > 1 ? 's' : ''}.</p>` : ''}
+    ${twA.length ? `<p>📱 TWINT attendus : <b>${twA.length}</b> (${chf(twA.reduce((a, v) => a + num(v.total), 0))}). Ils se relient aux mails TWINT quand le montant correspond ; sinon « Payé » dans la liste.</p>` : ''}
+    ${aEnc.length ? `<p>⏳ Reste à encaisser : ${aEnc.map((v) => esc((v.client && v.client.nom) || '')).join(', ')}.</p>` : ''}
+    <div class="row-end">${twA.length ? '<button class="btn" type="button" data-act="pcTwintListe">📱 TWINT attendus</button>' : ''}<button class="btn primary" type="button" data-act="close">Fermer</button></div></div>`);
+}
+
+/* ---------- 3. Après : les TWINT attendus ---------- */
+ACTIONS.pcTwintListe = () => {
+  const l = twintAttendus().sort((a, b) => String(a.date).localeCompare(b.date));
+  if (!l.length) { closeSheet(); toast('Tous les TWINT sont arrivés 🎉'); return; }
+  openSheet(`${sheetHead('📱 TWINT attendus', `${l.length} · ${chf(l.reduce((a, v) => a + num(v.total), 0))}`)}<div class="sbody"><div class="items">
+    ${l.map((v) => { const c = v.client && v.client.id ? DB.get(v.client.id) : null, p = v.precommande ? DB.get(v.precommande) : null, tel = c && String(c.telephone || '').match(/\+?\d[\d\s]{7,}\d/), ti = tel && typeof telInternational === 'function' ? telInternational(tel[0]) : '';
+      const rappel = `Bonjour, petit rappel pour votre commande n° ${(p && p.no) || ''} (CHF ${money(v.total)}) : le paiement TWINT ne nous est pas encore arrivé. Le QR est sur la fiche dans l'enveloppe. Merci beaucoup ! ${cfg().nom || ''}`;
+      return `<div class="item"><span class="who"><strong>${esc((v.client && v.client.nom) || '?')}</strong><span class="meta">n° ${esc(String((p && p.no) || '—'))} · livré le ${fmtDateCourt(v.date)} · ${chf(v.total)}</span></span>
+        <span class="row">${ti ? `<a class="btn small" target="_blank" rel="noopener" href="https://wa.me/${esc(ti)}?text=${encodeURIComponent(rappel)}">Rappel</a>` : ''}<button class="btn small primary" type="button" data-act="pcTwintPaye" data-key="${esc(v.key)}">✓ Payé</button></span></div>`; }).join('')}
+    </div><p class="hint">Quand un mail TWINT arrive avec le même montant, l'app propose de le relier (dans Mails). « Payé » relie aussi un paiement TWINT déjà enregistré tout seul comme vente directe, pour ne pas le compter deux fois.</p></div>`);
+};
+/* Payé : la vente passe payée par TWINT (sur le compte du titulaire) ; un paiement TWINT du même montant enregistré tout seul comme vente directe lui est rattaché */
+ACTIONS.pcTwintPaye = (el) => {
+  const k = el.dataset.key, v = DB.get(k); if (!v) return;
+  const tw = DB.all('tw:').filter((t) => t.src === 'mail' && String(t.utilise || '').startsWith('rec:twm-') && Math.abs(num(t.montant) - num(v.total)) < 0.005 && String(t.date || '') >= String(v.date || '')).sort((a, b) => String(a.date).localeCompare(b.date))[0];
+  const date = tw ? tw.date : todayISO();
+  DB.put(k, Object.assign({}, v, { statut: 'payee', payeeLe: date, payeePar: 'twint', encaissePar: titulaireCompte() || Sync.me || '', attenteTwint: false }));
+  if (tw) { DB.del(tw.utilise); DB.put(tw.key, Object.assign({}, DB.get(tw.key), { utilise: k })); }
+  toast(`${(v.client && v.client.nom) || ''} : payé par TWINT${tw ? ` (relié au paiement du ${fmtDateCourt(tw.date)})` : ''}.`, 4500);
+  ACTIONS.pcTwintListe();
+};

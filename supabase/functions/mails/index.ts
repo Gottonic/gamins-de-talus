@@ -122,7 +122,7 @@ async function preparerTwint(sb: any, nouveaux: any[], log: (s: string) => void)
     const d = m.data, mt = montantDansTexte((d.objet || '') + ' ' + (d.extrait || '')); if (!mt) continue;
     if (Date.now() - Date.parse(d.date) > 3 * 864e5) continue; /* un vieux mail (boîte réorganisée) : pas tout seul */
     const dt = dateTwint(d), jour = dt ? dt.jour : jourZurich(d.date), cmd = commandeTwint(d), id = String(m.key).replace(/^mail:/, '').replace(/[^\w-]/g, ''), payeur = payeurDansTexte((d.objet || '') + ' ' + (d.extrait || '')), maintenant = new Date().toISOString();
-    const ouvertes = facs.filter((f: any) => f.numero && f.statut === 'ouverte' && Math.abs(Number(f.total) - mt) < 0.005);
+    const ouvertes = facs.filter((f: any) => (f.numero || f.attenteTwint) && f.statut === 'ouverte' && Math.abs(Number(f.total) - mt) < 0.005);
     if (ouvertes.length) { d.twAttente = { montant: mt, factures: ouvertes.map((f: any) => f.key), payeur }; continue; } /* l'app demandera */
     const tw: any = { cle: 'mail:' + m.key, src: 'mail', mail: m.key, date: jour, heure: dt ? dt.heure : heureZurich(d.date), montant: mt, ref: '', ...(cmd.length ? { refs: cmd } : {}), texte: payeur || d.objet || '', importe: maintenant, par: '', auto: 'serveur' };
     const vt = facs.find((f: any) => f.statut === 'payee' && f.payeePar === 'twint' && (f.payeeLe || f.date) === jour && Math.abs(Number(f.total) - mt) < 0.005 && !pris.has(f.key));
