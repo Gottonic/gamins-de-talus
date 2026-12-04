@@ -62,9 +62,11 @@ function decoEntete(cv, deco) {
 /* Le mot de remerciement, dans un cadre rose ; renvoie le bas du cadre */
 function decoMerci(cv, deco, y, o = {}) {
   if (!deco || !deco.merci) return y;
-  const max = o.max || 88, fs = o.fs || 11, pas = o.pas || 5, x = o.x || 20;
+  const max = o.max || 76, fs = o.fs || 12.5, pas = o.pas || 5.6, x = o.x || 20;
   const mots = String(deco.merci).replace(/ ([!?:;»])/g, '\u00a0$1').replace(/(«) /g, '$1\u00a0').split(/\s+/), lignes = []; let l = '';
-  for (const m of mots) { if ((l + ' ' + m).trim().length > max) { lignes.push(l.trim()); l = m; } else l += ' ' + m; } if (l.trim()) lignes.push(l.trim());
+  /* Lignes de longueur égale (pas un mot seul sur la dernière ligne) */
+  const n = Math.ceil(mots.join(' ').length / max), cible = Math.min(max, Math.ceil(mots.join(' ').length / n) + 4);
+  for (const m of mots) { if ((l + ' ' + m).trim().length > cible) { lignes.push(l.trim()); l = m; } else l += ' ' + m; } if (l.trim()) lignes.push(l.trim());
   /* Un mot chaleureux, pas une alerte : sans cadre ni fond, en rouge doux, signé */
   const h = 3 + lignes.length * pas + (deco.signature ? 7 : 0);
   lignes.forEach((t, i) => cv.text(t, x, y + 4.6 + i * pas, { size: fs, color: STNIK.rouge }));
@@ -117,7 +119,7 @@ function drawInvoice(cv, inv) {
   for (const l of [C.attn ? "À l'att. de " + C.attn : '', street(C), place(C)].filter(Boolean)) { cv.text(trunc(l, 46), 118, ry, { size: 10 }); ry += 4.6; }
   cv.text('Facture ' + inv.numero, 20, 92, { size: 15, bold: true });
   /* Facture : le mot à droite du titre (toujours de la place, quel que soit le nombre de lignes) */
-  if (deco) decoMerci(cv, deco, 88, { x: 118, max: 40, fs: 10, pas: 4.5 });
+  if (deco) decoMerci(cv, deco, 87.5, { x: 118, max: 38, fs: 10.5, pas: 4.7 });
   const meta = [['Date', fmtDate(inv.date)]];
   if (inv.livraison) meta.push(['Livraison du', fmtDate(inv.livraison)]);
   if (inv.bulletin) meta.push(['Bulletin de livraison', trunc(inv.bulletin, 30)]);
