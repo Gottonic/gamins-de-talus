@@ -28,7 +28,7 @@ function noPc(k) {
   const p = DB.get(k); if (!p) return ''; if (p.no) return p.no;
   const no = precommandes().reduce((m, x) => Math.max(m, num(x.no)), 0) + 1; DB.put(k, Object.assign({}, p, { no })); return no;
 }
-const factureDe = (p) => (p.factureVente && DB.get(p.factureVente)) || null;
+const factureDe = (p) => { const f = p.factureVente && DB.get(p.factureVente); return f && f.statut !== 'annulee' ? Object.assign({ key: p.factureVente }, f) : null; }; /* annulée : on peut la refaire */
 const venteDe = (p) => (p.vente && DB.get(p.vente)) || null;
 /* Les ventes de précommandes dont le TWINT n'est pas encore arrivé */
 const twintAttendus = () => (typeof factures === 'function' ? factures() : []).filter((f) => f.attenteTwint && f.statut === 'ouverte');
@@ -47,6 +47,8 @@ ACTIONS.pcPreparer = () => {
     ${ligne(!sansPaie.length, sansPaie.length ? `${sansPaie.length} sans moyen de paiement` : 'Le paiement de chacun est noté', sansPaie.length ? `Ils recevront une fiche « TWINT ou espèces ». ${sansPaie.map((p) => `<button class="btn link small" type="button" data-act="pcEdit" data-key="${esc(p.key)}">${esc(nomContactPc(p))}</button>`).join(' ')}` : `${l.filter((p) => paiementPc(p) === 'twint').length} TWINT · ${l.filter((p) => paiementPc(p) === 'facture').length} sur facture · ${l.filter((p) => paiementPc(p) === 'especes').length} espèces`)}
     ${besoinQr ? ligne(!!qrTwint() && !!qr.tel, 'Fiches TWINT', `${qrTwint() ? `<img class="prep-qr" src="${esc(qrTwint())}" alt="QR TWINT"> ` : ''}Message de confirmation au <b>${esc(telMessages() || '— (numéro à remplir)')}</b>${qr.tel ? '' : ' <b class="err">← vérifie le numéro</b>'}.`, `<div class="row"><button class="btn small" type="button" data-act="pcTelMessages">✏️ Numéro et textes</button><label class="btn small">Changer le QR<input type="file" accept="image/*" data-twintqr hidden></label></div>`) : ''}
     ${aFact.length || faites.length ? ligne(!aFact.length, aFact.length ? `${aFact.length} facture${aFact.length > 1 ? 's' : ''} à créer` : `${faites.length} facture${faites.length > 1 ? 's' : ''} prête${faites.length > 1 ? 's' : ''}`, aFact.length ? `Numérotées, datées d'aujourd'hui, avec le QR-facture ; le stock baisse dès maintenant.${factSansNpa.length ? ` <b class="err">Il manque le NPA ou la localité de ${factSansNpa.map((p) => esc(nomContactPc(p))).join(', ')}.</b>` : ''}` : faites.map((p) => esc(factureDe(p).numero)).join(', '), aFact.length ? `<div class="row"><button class="btn small primary" type="button" data-act="pcCreerFactures">🧾 Créer les ${aFact.length} facture${aFact.length > 1 ? 's' : ''}</button></div>` : '') : ''}
+    ${(() => { const L = l.map((p) => ({ p, A: autresAchatsPc(p) })).filter((x) => x.A.n && !factureDe(x.p)); if (!L.length) return '';
+      return ligne(!L.some((x) => paiementPc(x.p) !== 'facture'), 'Autres achats à payer', L.map(({ p, A }) => `<div><b>${esc(nomContactPc(p))}</b> : ${autresTxt(A)} — ${paiementPc(p) === 'facture' ? 'ajoutés à sa facture ✓' : `<button class="btn link small" type="button" data-act="pcSurFacture" data-key="${esc(p.key)}">tout mettre sur une facture</button>`}</div>`).join(''), ''); })()}
     ${ligne(!!T.calculeLe, T.calculeLe ? `Ordre de la tournée calculé (≈ ${Math.round(num(T.km) * 1.3)} km)` : 'Ordre de la tournée : par NPA et par rue', '', `<div class="row"><button class="btn small" type="button" data-act="pcTournee">🚚 Voir / calculer l'ordre</button></div>`)}
     ${ligne(true, 'À charger', aChargerTxt(l))}
     <div class="prep-fin">
@@ -83,6 +85,14 @@ document.addEventListener('change', (e) => {
   img.src = url;
 });
 
+/* Les autres achats pas encore payés du même client (achats au stand payés par message, ventes « payées plus tard ») :
+   ils vont sur la même facture que sa commande */
+function autresAchatsPc(p, k) {
+  const ck = p.contactId, xs = (typeof paiementsMessage === 'function' ? paiementsMessage() : []).filter((x) => x.contactId === ck && !x.facture).sort((a, b) => String(a.date).localeCompare(b.date));
+  const ventes = (typeof aFacturer === 'function' ? aFacturer(ck) : []).filter((f) => (!f.precommande || f.precommande !== (k || p.key)) && !f.attenteTwint).sort((a, b) => String(a.date).localeCompare(b.date));
+  return { xs, ventes, total: r2(xs.reduce((a, x) => a + num(x.montant), 0) + ventes.reduce((a, f) => a + num(f.total), 0)), n: xs.length + ventes.length };
+}
+const autresTxt = (A) => `${A.n} autre${A.n > 1 ? 's' : ''} achat${A.n > 1 ? 's' : ''} à payer (${chf(A.total)})`;
 /* Les factures des clients « sur facture » : faites d'avance (pour les mettre dans l'enveloppe) */
 function creerFacturePc(k) {
   const p = DB.get(k); if (!p || factureDe(p)) return factureDe(p);
@@ -92,12 +102,18 @@ function creerFacturePc(k) {
   const d = factureDepuisBrouillon();
   Object.keys(draftF).forEach((x) => delete draftF[x]); Object.assign(draftF, sauv);
   if (d.example) return null;
-  const inv = Object.assign({}, d.inv, { lignes: d.lignes, cree: new Date().toISOString(), creePar: Sync.me || '', facture: true, stock: true, precommande: k, remarque: `Commande n° ${noPc(k)}` + (p.remarque ? ' · ' + p.remarque : '') });
+  /* + ses autres achats à payer (sans produit : leur stock a déjà bougé quand ils ont été vendus) */
+  const A = autresAchatsPc(p, k), enPlus = lignesDuStand(A.xs).concat(lignesDesVentes(A.ventes)).map((l) => { const o = Object.assign({}, l); delete o.produitId; delete o.calibre; return o; });
+  const inv = Object.assign({}, d.inv, { lignes: d.lignes.concat(enPlus), cree: new Date().toISOString(), creePar: Sync.me || '', facture: true, stock: true, precommande: k, remarque: `Commande n° ${noPc(k)}` + (A.n ? ` + ${A.n} achat${A.n > 1 ? 's' : ''} précédent${A.n > 1 ? 's' : ''}` : '') + (p.remarque ? ' · ' + p.remarque : '') },
+    A.ventes.length ? { regroupe: A.ventes.map((f) => f.key) } : {});
   inv.total = factureTotal(inv);
-  const key = 'fac:' + uid('f'); DB.put(key, inv); stockPourVente(key, inv);
+  const key = 'fac:' + uid('f'); DB.put(key, inv); stockPourVente(key, Object.assign({}, inv, { lignes: d.lignes }));
+  for (const x of A.xs) DB.put(x.key, Object.assign({}, DB.get(x.key), { facture: key }));
+  for (const f of A.ventes) DB.put(f.key, Object.assign({}, DB.get(f.key), { groupe: key }));
   DB.put(k, Object.assign({}, DB.get(k), { factureVente: key }));
   return Object.assign({ key }, inv);
 }
+ACTIONS.pcSurFacture = (el) => { const p = DB.get(el.dataset.key); if (!p) return; DB.put(el.dataset.key, Object.assign({}, p, { paiement: 'facture' })); toast(`${nomContactPc(Object.assign({ key: el.dataset.key }, p))} : sur facture, avec ses autres achats.`); ACTIONS.pcPreparer(); };
 ACTIONS.pcCreerFactures = () => {
   const pb = problemesReglages(false); if (pb.length) { toast('Réglages : il manque ' + pb.join(', '), 6000); return; }
   const l = ordreTournee().filter((p) => paiementPc(p) === 'facture' && !factureDe(p)); let n = 0; const rates = [];

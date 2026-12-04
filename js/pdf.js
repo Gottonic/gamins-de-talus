@@ -60,16 +60,15 @@ function decoEntete(cv, deco) {
   cv.text(t, 190 - w / 2, 22, { size: 10.5, font: 'carter', color: '#FFFFFF', align: 'center' });
 }
 /* Le mot de remerciement, dans un cadre rose ; renvoie le bas du cadre */
-function decoMerci(cv, deco, y, compact) {
+function decoMerci(cv, deco, y, o = {}) {
   if (!deco || !deco.merci) return y;
-  const max = compact ? 98 : 92, fs = compact ? 9.5 : 10, pas = compact ? 4.4 : 4.8;
+  const max = o.max || 88, fs = o.fs || 11, pas = o.pas || 5, x = o.x || 20;
   const mots = String(deco.merci).replace(/ ([!?:;»])/g, '\u00a0$1').replace(/(«) /g, '$1\u00a0').split(/\s+/), lignes = []; let l = '';
   for (const m of mots) { if ((l + ' ' + m).trim().length > max) { lignes.push(l.trim()); l = m; } else l += ' ' + m; } if (l.trim()) lignes.push(l.trim());
-  /* Compact (facture) : la signature au bout de la dernière ligne */
-  const h = compact ? 6 + lignes.length * pas : 9 + lignes.length * pas + (deco.signature ? 6 : 0);
-  cv.cadre(20, y, 170, h, { r: 2.5, fill: STNIK.rose, color: STNIK.trait, w: 0.4 });
-  lignes.forEach((t, i) => cv.text(t, 25, y + (compact ? 5.6 : 7.5) + i * pas, { size: fs, bold: true, color: STNIK.rouge }));
-  if (deco.signature) cv.text(deco.signature, 185, compact ? y + h - 2.6 : y + h - 4, { size: compact ? 12 : 13, font: 'carter', color: STNIK.rouge, align: 'right' });
+  /* Un mot chaleureux, pas une alerte : sans cadre ni fond, en rouge doux, signé */
+  const h = 3 + lignes.length * pas + (deco.signature ? 7 : 0);
+  lignes.forEach((t, i) => cv.text(t, x, y + 4.6 + i * pas, { size: fs, color: STNIK.rouge }));
+  if (deco.signature) cv.text(deco.signature, x, y + 4.6 + lignes.length * pas + 2.4, { size: o.fs ? 13 : 14, font: 'carter', color: STNIK.rouge });
   return y + h;
 }
 const decoDe = (inv) => inv.deco || (inv.precommande && typeof decoPc === 'function' ? decoPc() : null);
@@ -117,6 +116,8 @@ function drawInvoice(cv, inv) {
   cv.text(trunc(C.nom, 44), 118, ry, { size: 10.5, bold: true }); ry += 5;
   for (const l of [C.attn ? "À l'att. de " + C.attn : '', street(C), place(C)].filter(Boolean)) { cv.text(trunc(l, 46), 118, ry, { size: 10 }); ry += 4.6; }
   cv.text('Facture ' + inv.numero, 20, 92, { size: 15, bold: true });
+  /* Facture : le mot à droite du titre (toujours de la place, quel que soit le nombre de lignes) */
+  if (deco) decoMerci(cv, deco, 88, { x: 118, max: 40, fs: 10, pas: 4.5 });
   const meta = [['Date', fmtDate(inv.date)]];
   if (inv.livraison) meta.push(['Livraison du', fmtDate(inv.livraison)]);
   if (inv.bulletin) meta.push(['Bulletin de livraison', trunc(inv.bulletin, 30)]);
@@ -148,7 +149,6 @@ function drawInvoice(cv, inv) {
   ny += 4.3;
   if (E.mention) { cv.text(trunc(E.mention, 100), 20, ny, { size: 8.5 }); ny += 4.3; }
   if (inv.remarque) { cv.text(trunc(inv.remarque, 110), 20, ny, { size: 8.5 }); ny += 4.3; }
-  if (deco && ny + 18 < (cash ? 250 : 189)) ny = decoMerci(cv, deco, ny + 2, true) - 4;
   if (cash) {
     const sx = 20, sy = ny + 8, sw = 62, sh = 16;
     cv.line(sx, sy, sx + sw, sy, { w: 0.6 }); cv.line(sx, sy + sh, sx + sw, sy + sh, { w: 0.6 }); cv.line(sx, sy, sx, sy + sh, { w: 0.6 }); cv.line(sx + sw, sy, sx + sw, sy + sh, { w: 0.6 });
