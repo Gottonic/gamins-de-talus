@@ -36,6 +36,7 @@ const twintAttendus = () => (typeof factures === 'function' ? factures() : []).f
 
 /* ---------- 1. Préparer ---------- */
 ACTIONS.pcPreparer = () => {
+  for (const p of ordreTournee()) majFacturePc(p.key);
   const l = ordreTournee(); if (!l.length) { toast('Rien à livrer.'); return; }
   const sansAdr = l.filter((p) => !adresseOk(contactPc(p))), sansPaie = l.filter((p) => !paiementPc(p));
   const aFact = l.filter((p) => paiementPc(p) === 'facture' && !factureDe(p)), faites = l.filter((p) => factureDe(p));
@@ -106,8 +107,10 @@ function autresFigesPc(k) {
 }
 const autresTxt = (A) => `${A.n} autre${A.n > 1 ? 's' : ''} achat${A.n > 1 ? 's' : ''} à payer (${chf(A.total)})`;
 /* Les factures des clients « sur facture » : faites d'avance (pour les mettre dans l'enveloppe) */
-function creerFacturePc(k) {
-  const p = DB.get(k); if (!p || factureDe(p)) return factureDe(p);
+/* remplacer : la clé d'une facture déjà faite pour cette commande, refaite sous le même numéro (même date) */
+function creerFacturePc(k, remplacer) {
+  const p = DB.get(k); if (!p || (!remplacer && factureDe(p))) return factureDe(p);
+  const ancienne = remplacer ? DB.get(remplacer) : null;
   const c = DB.get(p.contactId); if (!c || !c.npa || !c.localite) return null;
   const sauv = JSON.parse(JSON.stringify(draftF)), date = todayISO();
   viderBrouillon(); Object.assign(draftF, { clientId: p.contactId, facture: true, stock: true, paiement: 'virement', moyen: 'virement', date, livraison: date }); draftF.lignes = lignesVentePc(p);
@@ -119,11 +122,38 @@ function creerFacturePc(k) {
   const inv = Object.assign({}, d.inv, { lignes: d.lignes.concat(enPlus), cree: new Date().toISOString(), creePar: Sync.me || '', facture: true, stock: true, precommande: k, remarque: `Commande n° ${noPc(k)}` + (A.n ? ` + ${A.n} achat${A.n > 1 ? 's' : ''} précédent${A.n > 1 ? 's' : ''}` : '') + (p.remarque ? ' · ' + p.remarque : '') },
     A.ventes.length ? { regroupe: A.ventes.map((f) => f.key) } : {});
   inv.total = factureTotal(inv);
-  const key = 'fac:' + uid('f'); DB.put(key, inv); stockPourVente(key, Object.assign({}, inv, { lignes: d.lignes }));
+  if (ancienne) Object.assign(inv, { numero: ancienne.numero, seq: ancienne.seq, annee: ancienne.annee, date: ancienne.date, livraison: ancienne.livraison, echeance: ancienne.echeance, cree: ancienne.cree, creePar: ancienne.creePar, modifieLe: new Date().toISOString() });
+  const key = remplacer || 'fac:' + uid('f'); DB.put(key, inv); stockPourVente(key, Object.assign({}, inv, { lignes: d.lignes }));
   for (const x of A.xs) DB.put(x.key, Object.assign({}, DB.get(x.key), { facture: key }));
   for (const f of A.ventes) DB.put(f.key, Object.assign({}, DB.get(f.key), { groupe: key }));
   DB.put(k, Object.assign({}, DB.get(k), { factureVente: key }));
   return Object.assign({ key }, inv);
+}
+/* ---------- La facture faite d'avance suit la commande ----------
+   Commande modifiée (quantités, produits, client, adresse) : refaite sous le même numéro, stock ajusté.
+   Le client ne paie plus sur facture : annulée, stock rendu, ses autres achats redeviennent à payer.
+   Fait à l'enregistrement de la commande et avant chaque impression. Une facture payée n'est jamais touchée. */
+function libererFacturePc(fk) {
+  const f = DB.get(fk); if (!f) return;
+  for (const x of f.regroupe || []) { const y = DB.get(x); if (y && y.groupe === fk) { const o = Object.assign({}, y); delete o.groupe; DB.put(x, o); } }
+  for (const x of DB.all('ard:')) if (x.facture === fk) { const o = Object.assign({}, DB.get(x.key)); delete o.facture; DB.put(x.key, o); }
+}
+const sigFacturePc = (lignes, C) => JSON.stringify([(lignes || []).map((l) => [l.designation, r2(num(l.quantite)), r2(num(l.prix))]), [C.nom, C.rue, C.numero, C.npa, C.localite].map((x) => String(x || '').trim())]);
+function majFacturePc(k) {
+  const p = DB.get(k); if (!p || !p.factureVente || p.statut === 'livree') return '';
+  const fk = p.factureVente, f = DB.get(fk);
+  if (!f || f.statut === 'annulee') { DB.put(k, Object.assign({}, p, { factureVente: '' })); return ''; }
+  if (f.statut === 'payee') return '';
+  if (paiementPc(p) !== 'facture') {
+    libererFacturePc(fk); const o = Object.assign({}, f, { statut: 'annulee', remarque: (f.remarque || '') + ' · annulée : paiement changé' }); DB.put(fk, o); stockPourVente(fk, o);
+    DB.put(k, Object.assign({}, DB.get(k), { factureVente: '' })); return 'annulee';
+  }
+  /* Ce que la facture devrait dire de la commande elle-même (les premières lignes) et du client */
+  const c = DB.get(p.contactId) || {}, voulu = lignesVentePc(Object.assign({ key: k }, p)), n = voulu.length;
+  const cliVoulu = { nom: billName(c), rue: c.rue, numero: c.numero, npa: c.npa, localite: c.localite };
+  if (sigFacturePc(voulu, cliVoulu) === sigFacturePc((f.lignes || []).slice(0, n), f.client || {}) && (f.lignes || []).slice(0, n).every((l, i) => l.produitId === voulu[i].produitId)) return '';
+  libererFacturePc(fk);
+  return creerFacturePc(k, fk) ? 'refaite' : '';
 }
 ACTIONS.pcSurFacture = (el) => { const p = DB.get(el.dataset.key); if (!p) return; DB.put(el.dataset.key, Object.assign({}, p, { paiement: 'facture' })); toast(`${nomContactPc(Object.assign({ key: el.dataset.key }, p))} : sur facture, avec ses autres achats.`); ACTIONS.pcPreparer(); };
 ACTIONS.pcCreerFactures = () => {
@@ -146,7 +176,10 @@ function donneesFiche(p) {
 /* Un seul PDF, une page par client, dans l'ordre de la tournée */
 ACTIONS.pcImprimerTout = (el) => {
   if (!window.jspdf) { toast("Le générateur PDF n'a pas pu se charger. Recharge la page."); return; }
-  const l = ordreTournee(); if (!l.length) return;
+  let l = ordreTournee(); if (!l.length) return;
+  /* Les factures suivent les commandes modifiées depuis */
+  const maj = l.map((p) => [p, majFacturePc(p.key)]).filter((x) => x[1]);
+  if (maj.length) { toast(maj.map(([p, r]) => `${nomContactPc(p)} : facture ${r === 'annulee' ? 'annulée (plus sur facture)' : 'refaite'}`).join(' · '), 6000); l = ordreTournee(); }
   const manque = l.filter((p) => paiementPc(p) === 'facture' && !factureDe(p));
   if (manque.length) { toast(`Crée d'abord ${manque.length > 1 ? 'les factures' : 'la facture'} (${manque.map(nomContactPc).join(', ')}).`, 6000); return; }
   if (l.some((p) => ['twint', ''].includes(paiementPc(p))) && !qrTwint()) toast('Pas encore de QR TWINT : les fiches TWINT sortent sans.', 5000);

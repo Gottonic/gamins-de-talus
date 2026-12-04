@@ -114,7 +114,8 @@ FORMS.pc = (v, form) => {
   const k = v.key || 'pcmd:' + uid('p'), old = DB.get(k) || { statut: 'reservee', cree: new Date().toISOString(), creePar: Sync.me || '' };
   const o2 = Object.assign({}, old); delete o2.payeTwint; delete o2.facture;
   DB.put(k, Object.assign(o2, { contactId: ck, lignes, qui: v.qui || '', remarque: String(v.remarque || '').trim(), paiement: v.paiement || '' })); PC.lignes = null;
-  closeSheet(); toast((v.key ? 'Précommande mise à jour.' : 'Précommande notée.') + (adresseOk(DB.get(ck)) ? '' : ' Il manque l\'adresse pour la livraison.'), 4500);
+  const fm = typeof majFacturePc === 'function' ? majFacturePc(k) : ''; /* une facture déjà faite suit la commande */
+  closeSheet(); toast((v.key ? 'Précommande mise à jour.' : 'Précommande notée.') + (fm === 'refaite' ? ` Facture refaite (même numéro).` : fm === 'annulee' ? ' Sa facture est annulée (plus sur facture).' : '') + (adresseOk(DB.get(ck)) ? '' : ' Il manque l\'adresse pour la livraison.'), 5000);
 };
 
 /* ---------- Livrée : la vente est enregistrée tout de suite (stock, recette) ---------- */
