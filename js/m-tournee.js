@@ -53,10 +53,11 @@ ACTIONS.pcPreparer = () => {
     ${ligne(!!T.calculeLe, T.calculeLe ? `Ordre de la tournée calculé (≈ ${Math.round(num(T.km) * 1.3)} km)` : 'Ordre de la tournée : par NPA et par rue', '', `<div class="row"><button class="btn small" type="button" data-act="pcTournee">🚚 Voir / calculer l'ordre</button></div>`)}
     ${ligne(true, 'À charger', aChargerTxt(l))}
     <div class="prep-fin">
-      <button class="btn primary" type="button" data-act="pcImprimerTout">🖨 Imprimer les enveloppes (${l.length} page${l.length > 1 ? 's' : ''})</button>
+      <button class="btn primary" type="button" data-act="pcImprimerTout">🖨 Ouvrir pour imprimer</button>
+      <button class="btn" type="button" data-act="pcImprimerTout" data-dl="1">📄 Télécharger le PDF</button>
       <button class="btn" type="button" data-act="pcImprimer">📋 Feuille de tournée</button>
       <button class="btn primary" type="button" data-act="pcRoute">🚚 Partir en livraison</button></div>
-    <p class="hint">Les pages sortent dans l'ordre de la tournée : plie en trois et glisse dans une enveloppe C5/6 (ou plie en deux pour une C5) à fenêtre à droite, l'adresse apparaît dans la fenêtre. Facture : QR-facture habituel. TWINT : le QR de la ferme, le montant, et un QR qui prépare le message WhatsApp « Payé ».</p></div>`);
+    <p class="hint">Un seul PDF de ${l.length} page${l.length > 1 ? 's' : ''} (factures QR et fiches TWINT), dans l'ordre de la tournée : plie en trois et glisse dans une enveloppe C5/6 (ou plie en deux pour une C5) à fenêtre à droite, l'adresse apparaît dans la fenêtre. Facture : QR-facture habituel. TWINT : le QR de la ferme, le montant, et un QR qui prépare le message WhatsApp « Payé ».</p></div>`);
 };
 ACTIONS.pcTelMessages = () => {
   const q = cfgTwintQr(), d = decoPc() || { bandeau: q.bandeau || 'Le sachet marlinois de la St-Nicolas', merci: q.merci != null ? q.merci : MERCI_DEFAUT, signature: q.signature != null && q.signature !== 'Nicolas' ? q.signature : SIGNATURE_DEFAUT };
@@ -94,7 +95,7 @@ function autresAchatsPc(p, k) {
   return { xs, ventes, total: r2(xs.reduce((a, x) => a + num(x.montant), 0) + ventes.reduce((a, f) => a + num(f.total), 0)), n: xs.length + ventes.length };
 }
 /* Une ligne par achat, avec sa date : « Achat au self-service du 12.10.2026 », « Achat du 15.11.2026 : Courge butternut » (sans produit : le stock a déjà bougé) */
-const lignesAutres = (A) => A.xs.map((x) => ({ designation: `Achat au self-service du ${fmtDate(x.date)}`, quantite: 1, unite: 'forfait', prix: r2(num(x.montant)) }))
+const lignesAutres = (A) => A.xs.map((x) => ({ designation: `Achat au self-service du ${fmtDate(x.date)}`, quantite: 1, unite: 'forfait', prix: r2(num(x.montant)), montantSeul: true }))
   .concat(...A.ventes.map((f) => (f.lignes || []).map((l) => ({ designation: trunc(`Achat du ${fmtDate(f.date)} : ${l.designation}`, 46), quantite: r2(num(l.quantite)), unite: l.unite, prix: r2(num(l.prix)) }))));
 /* Ce qui figure sur la fiche TWINT imprimée : gardé sur la commande, pour que le montant attendu reste celui de la fiche */
 function autresFigesPc(k) {
@@ -143,7 +144,7 @@ function donneesFiche(p) {
     lignes, total: r2(lignes.reduce((a, l) => a + r2(num(l.quantite) * num(l.prix)), 0)), date: todayISO(), no, mode: paiementPc(p), twintImg: qrTwint(), twintRatio: cfgTwintQr().img ? 0 : TR.qrRatio, tel, deco: decoPc() };
 }
 /* Un seul PDF, une page par client, dans l'ordre de la tournée */
-ACTIONS.pcImprimerTout = () => {
+ACTIONS.pcImprimerTout = (el) => {
   if (!window.jspdf) { toast("Le générateur PDF n'a pas pu se charger. Recharge la page."); return; }
   const l = ordreTournee(); if (!l.length) return;
   const manque = l.filter((p) => paiementPc(p) === 'facture' && !factureDe(p));
@@ -156,7 +157,8 @@ ACTIONS.pcImprimerTout = () => {
     if (!f && paiementPc(p) !== 'especes') { const A = autresFigesPc(p.key); DB.put(p.key, Object.assign({}, DB.get(p.key), { autres: { xs: A.xs.map((x) => x.key), ventes: A.ventes.map((x) => x.key) } })); }
     if (f) drawInvoice(cv, f); else drawFichePc(cv, donneesFiche(Object.assign({ key: p.key }, DB.get(p.key))));
   });
-  const blob = doc.output('blob'), nom = `Enveloppes tournée ${todayISO()}.pdf`;
+  const blob = doc.output('blob'), nom = `Factures et fiches tournée ${todayISO()}.pdf`;
+  if (el && el.dataset && el.dataset.dl) { downloadFile(nom, blob); toast(`PDF téléchargé : ${l.length} page${l.length > 1 ? 's' : ''}, dans l'ordre de livraison.`); return; }
   const w = window.open(URL.createObjectURL(blob), '_blank');
   if (!w) downloadFile(nom, blob);
 };
