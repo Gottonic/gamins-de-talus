@@ -103,7 +103,9 @@ function creerFacturePc(k) {
   Object.keys(draftF).forEach((x) => delete draftF[x]); Object.assign(draftF, sauv);
   if (d.example) return null;
   /* + ses autres achats à payer (sans produit : leur stock a déjà bougé quand ils ont été vendus) */
-  const A = autresAchatsPc(p, k), enPlus = lignesDuStand(A.xs).concat(lignesDesVentes(A.ventes)).map((l) => { const o = Object.assign({}, l); delete o.produitId; delete o.calibre; return o; });
+  /* Une ligne par achat, avec sa date : « Achat au self-service du 12.10.2026 », « Achat du 15.11.2026 : Courge butternut » */
+  const A = autresAchatsPc(p, k), enPlus = A.xs.map((x) => ({ designation: `Achat au self-service du ${fmtDate(x.date)}`, quantite: 1, unite: 'forfait', prix: r2(num(x.montant)) }))
+    .concat(...A.ventes.map((f) => (f.lignes || []).map((l) => ({ designation: trunc(`Achat du ${fmtDate(f.date)} : ${l.designation}`, 46), quantite: r2(num(l.quantite)), unite: l.unite, prix: r2(num(l.prix)) }))));
   const inv = Object.assign({}, d.inv, { lignes: d.lignes.concat(enPlus), cree: new Date().toISOString(), creePar: Sync.me || '', facture: true, stock: true, precommande: k, remarque: `Commande n° ${noPc(k)}` + (A.n ? ` + ${A.n} achat${A.n > 1 ? 's' : ''} précédent${A.n > 1 ? 's' : ''}` : '') + (p.remarque ? ' · ' + p.remarque : '') },
     A.ventes.length ? { regroupe: A.ventes.map((f) => f.key) } : {});
   inv.total = factureTotal(inv);
