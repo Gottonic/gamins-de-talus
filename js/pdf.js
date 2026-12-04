@@ -70,7 +70,7 @@ function decoMerci(cv, deco, y, o = {}) {
   /* Un mot chaleureux, pas une alerte : sans cadre ni fond, en rouge doux, signé */
   const h = 3 + lignes.length * pas + (deco.signature ? 7 : 0);
   lignes.forEach((t, i) => cv.text(t, x, y + 4.6 + i * pas, { size: fs }));
-  if (deco.signature) cv.text(deco.signature, x, y + 4.6 + lignes.length * pas + 2.4, { size: o.fs ? 13 : 14, font: 'carter', color: STNIK.rouge });
+  if (deco.signature) cv.text(deco.signature, x, y + 4.6 + lignes.length * pas + 2.4, { size: o.fs ? 13 : 14, font: 'carter' });
   return y + h;
 }
 const decoDe = (inv) => inv.deco || (inv.precommande && typeof decoPc === 'function' ? decoPc() : null);
