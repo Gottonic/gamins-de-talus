@@ -37,24 +37,58 @@ const PT = 0.3528;
 function svgCanvas() {
   const parts = [];
   return {
-    text(s, x, y, o = {}) { const a = o.align === 'right' ? 'end' : o.align === 'center' ? 'middle' : 'start'; parts.push(`<text x="${x.toFixed(2)}" y="${y.toFixed(2)}" font-size="${((o.size || 10) * PT).toFixed(3)}" font-weight="${o.bold ? 700 : 400}" text-anchor="${a}">${esc(s)}</text>`); },
+    text(s, x, y, o = {}) { const a = o.align === 'right' ? 'end' : o.align === 'center' ? 'middle' : 'start'; parts.push(`<text x="${x.toFixed(2)}" y="${y.toFixed(2)}"${o.color ? ` fill="${o.color}"` : ''}${o.font === 'carter' ? ' font-family="Carter One, Helvetica, sans-serif"' : ''} font-size="${((o.size || 10) * PT).toFixed(3)}" font-weight="${o.bold ? 700 : 400}" text-anchor="${a}">${esc(s)}</text>`); },
     line(x1, y1, x2, y2, o = {}) { parts.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#000" stroke-width="${o.w || 0.2}"${o.dash ? ' stroke-dasharray="1 1"' : ''}/>`); },
     rect(x, y, w, h, o = {}) { parts.push(`<rect x="${x.toFixed(3)}" y="${y.toFixed(3)}" width="${w.toFixed(3)}" height="${h.toFixed(3)}" fill="${o.fill || '#000'}"/>`); },
-    cadre(x, y, w, h, o = {}) { parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="#000" stroke-width="${o.w || 0.3}" rx="${o.r || 0}"/>`); },
+    cadre(x, y, w, h, o = {}) { parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${o.fill || 'none'}" stroke="${o.color || '#000'}" stroke-width="${o.w || 0.3}" rx="${o.r || 0}"/>`); },
     image(src, x, y, w, h) { parts.push(`<image href="${esc(src)}" x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"/>`); },
     svg() { return `<svg viewBox="0 0 210 297" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Aperçu de la facture"><rect width="210" height="297" fill="#fff"/><g font-family="Helvetica, Arial, sans-serif" fill="#000">${parts.join('')}</g></svg>`; },
   };
 }
+/* La police des titres des flyers (Carter One, js/police-carter.js), ajoutée une fois par document */
+function policeCarter(doc) {
+  if (!window.POLICE_CARTER) return false; if (doc._carter) return true;
+  try { doc.addFileToVFS('CarterOne.ttf', window.POLICE_CARTER); doc.addFont('CarterOne.ttf', 'Carter', 'normal'); doc._carter = true; return true; } catch (e) { return false; }
+}
+/* ---------- Touche St-Nicolas (factures et fiches des précommandes) : discrète, pour rester une facture ----------
+   deco = { bandeau: 'Le sachet marlinois de la St-Nicolas', merci: '…', signature: 'Nicolas' } */
+const STNIK = { rouge: '#A83A22', rose: '#F7E1D7', trait: '#E2B19D', vert: '#3D6B2E', bleu: '#1A3137' };
+function decoEntete(cv, deco) {
+  if (!deco) return;
+  const t = deco.bandeau || '', w = Math.min(92, 8 + t.length * 1.72);
+  cv.cadre(190 - w, 16.5, w, 8, { r: 4, fill: STNIK.rouge, color: STNIK.rouge, w: 0.1 });
+  cv.text(t, 190 - w / 2, 22, { size: 10.5, font: 'carter', color: '#FFFFFF', align: 'center' });
+}
+/* Le mot de remerciement, dans un cadre rose ; renvoie le bas du cadre */
+function decoMerci(cv, deco, y, compact) {
+  if (!deco || !deco.merci) return y;
+  const max = compact ? 98 : 92, fs = compact ? 9.5 : 10, pas = compact ? 4.4 : 4.8;
+  const mots = String(deco.merci).replace(/ ([!?:;»])/g, '\u00a0$1').replace(/(«) /g, '$1\u00a0').split(/\s+/), lignes = []; let l = '';
+  for (const m of mots) { if ((l + ' ' + m).trim().length > max) { lignes.push(l.trim()); l = m; } else l += ' ' + m; } if (l.trim()) lignes.push(l.trim());
+  /* Compact (facture) : la signature au bout de la dernière ligne */
+  const h = compact ? 6 + lignes.length * pas : 9 + lignes.length * pas + (deco.signature ? 6 : 0);
+  cv.cadre(20, y, 170, h, { r: 2.5, fill: STNIK.rose, color: STNIK.trait, w: 0.4 });
+  lignes.forEach((t, i) => cv.text(t, 25, y + (compact ? 5.6 : 7.5) + i * pas, { size: fs, bold: true, color: STNIK.rouge }));
+  if (deco.signature) cv.text(deco.signature, 185, compact ? y + h - 2.6 : y + h - 4, { size: compact ? 12 : 13, font: 'carter', color: STNIK.rouge, align: 'right' });
+  return y + h;
+}
+const decoDe = (inv) => inv.deco || (inv.precommande && typeof decoPc === 'function' ? decoPc() : null);
 /* Une page A4 ; avec doc : la page suivante d'un document de plusieurs pages */
 function pdfCanvas(docExistant) {
   const doc = docExistant || new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
   doc.setTextColor(0, 0, 0); doc.setDrawColor(0, 0, 0);
   return {
     doc,
-    text(s, x, y, o = {}) { doc.setFont('helvetica', o.bold ? 'bold' : 'normal'); doc.setFontSize(o.size || 10); doc.text(String(s), x, y, { align: o.align || 'left' }); },
+    text(s, x, y, o = {}) {
+      if (o.font === 'carter' && policeCarter(doc)) doc.setFont('Carter', 'normal'); else doc.setFont('helvetica', o.bold ? 'bold' : o.italic ? 'italic' : 'normal');
+      doc.setFontSize(o.size || 10); if (o.color) doc.setTextColor(o.color); doc.text(String(s), x, y, { align: o.align || 'left' }); if (o.color) doc.setTextColor(0, 0, 0);
+    },
     line(x1, y1, x2, y2, o = {}) { doc.setLineWidth(o.w || 0.2); doc.setLineDashPattern(o.dash ? [1, 1] : [], 0); doc.line(x1, y1, x2, y2); doc.setLineDashPattern([], 0); },
-    rect(x, y, w, h, o = {}) { doc.setFillColor(o.fill === '#fff' ? '#FFFFFF' : '#000000'); doc.rect(x, y, w, h, 'F'); },
-    cadre(x, y, w, h, o = {}) { doc.setLineWidth(o.w || 0.3); if (o.r) doc.roundedRect(x, y, w, h, o.r, o.r, 'S'); else doc.rect(x, y, w, h, 'S'); },
+    rect(x, y, w, h, o = {}) { doc.setFillColor(o.fill === '#fff' ? '#FFFFFF' : o.fill && o.fill !== '#000' ? o.fill : '#000000'); doc.rect(x, y, w, h, 'F'); },
+    cadre(x, y, w, h, o = {}) {
+      doc.setLineWidth(o.w || 0.3); if (o.color) doc.setDrawColor(o.color); if (o.fill) doc.setFillColor(o.fill); const st = o.fill ? 'FD' : 'S';
+      if (o.r) doc.roundedRect(x, y, w, h, o.r, o.r, st); else doc.rect(x, y, w, h, st); doc.setDrawColor(0, 0, 0);
+    },
     image(src, x, y, w, h) { try { doc.addImage(src, /^data:image\/jpe?g/i.test(src) ? 'JPEG' : 'PNG', x, y, w, h); } catch (e) { /* image illisible : la page reste sans */ } },
   };
 }
@@ -74,8 +108,9 @@ function drawQR(cv, text, x, y, size, croix = true) {
   cv.rect(cx - 0.6, cy - 1.95, 1.2, 3.9, { fill: '#fff' }); cv.rect(cx - 1.95, cy - 0.6, 3.9, 1.2, { fill: '#fff' });
 }
 function drawInvoice(cv, inv) {
-  const E = inv.emetteur, C = inv.client, cash = inv.paiement === 'especes';
-  cv.text(E.nom || '', 20, 24, { size: 18, bold: true });
+  const E = inv.emetteur, C = inv.client, cash = inv.paiement === 'especes', deco = decoDe(inv);
+  cv.text(E.nom || '', 20, 24, deco ? { size: 20, font: 'carter', color: STNIK.bleu } : { size: 18, bold: true });
+  decoEntete(cv, deco);
   let y = 30.5;
   for (const l of [E.titulaire, street(E), place(E), E.telephone, E.email].filter(Boolean)) { cv.text(l, 20, y, { size: 9 }); y += 4.2; }
   let ry = 52;
@@ -113,6 +148,7 @@ function drawInvoice(cv, inv) {
   ny += 4.3;
   if (E.mention) { cv.text(trunc(E.mention, 100), 20, ny, { size: 8.5 }); ny += 4.3; }
   if (inv.remarque) { cv.text(trunc(inv.remarque, 110), 20, ny, { size: 8.5 }); ny += 4.3; }
+  if (deco && ny + 18 < (cash ? 250 : 189)) ny = decoMerci(cv, deco, ny + 2, true) - 4;
   if (cash) {
     const sx = 20, sy = ny + 8, sw = 62, sh = 16;
     cv.line(sx, sy, sx + sw, sy, { w: 0.6 }); cv.line(sx, sy + sh, sx + sw, sy + sh, { w: 0.6 }); cv.line(sx, sy, sx, sy + sh, { w: 0.6 }); cv.line(sx + sw, sy, sx + sw, sy + sh, { w: 0.6 });
@@ -154,8 +190,9 @@ function invoiceSvg(inv) { const cv = svgCanvas(); try { drawInvoice(cv, inv); }
    L'adresse au même endroit que sur la facture : visible dans la fenêtre d'une enveloppe C5 ou C5/6 (fenêtre à droite).
    d = { emetteur, client, lignes, total, date, no, mode: 'twint' | 'especes' | '', twintImg (image du QR TWINT), tel (pour le message), waLien } */
 function drawFichePc(cv, d) {
-  const E = d.emetteur || {}, C = d.client || {};
-  cv.text(E.nom || '', 20, 24, { size: 18, bold: true });
+  const E = d.emetteur || {}, C = d.client || {}, deco = d.deco || null, R = deco ? STNIK.rouge : '#000000';
+  cv.text(E.nom || '', 20, 24, deco ? { size: 20, font: 'carter', color: STNIK.bleu } : { size: 18, bold: true });
+  decoEntete(cv, deco);
   let y = 30.5;
   for (const l of [street(E), place(E), E.telephone, E.email].filter(Boolean)) { cv.text(l, 20, y, { size: 9 }); y += 4.2; }
   let ry = 52;
@@ -174,29 +211,35 @@ function drawFichePc(cv, d) {
   }
   cv.line(120, rowY - 2.6, 190, rowY - 2.6, { w: 0.3 });
   cv.text('Total CHF', 158, rowY + 3, { size: 10.5, bold: true, align: 'right' }); cv.text(money(d.total), 190, rowY + 3, { size: 10.5, bold: true, align: 'right' });
-  const by = Math.max(rowY + 16, 160), msg = `Payé : commande n° ${d.no || '?'}, CHF ${money(d.total)}, ${C.nom || ''}`;
+  const by = Math.max(rowY + 14, 150), bord = deco ? { r: 2.5, color: STNIK.trait, w: 0.6 } : { r: 2 };
+  let fin;
   if (d.mode === 'especes') {
-    cv.cadre(20, by, 170, 34, { r: 2 });
-    cv.text('À payer en espèces à la livraison', 26, by + 10, { size: 13, bold: true });
-    cv.text('CHF ' + money(d.total), 184, by + 10, { size: 16, bold: true, align: 'right' });
-    cv.text('Reçu le :', 26, by + 25, { size: 9 }); cv.line(42, by + 25, 92, by + 25, { w: 0.3 });
-    cv.text('par :', 100, by + 25, { size: 9 }); cv.line(110, by + 25, 184, by + 25, { w: 0.3 });
+    cv.cadre(20, by, 170, 30, bord);
+    cv.text('À payer en espèces à la livraison', 26, by + 10, { size: 13, bold: true, color: R });
+    cv.text('CHF ' + money(d.total), 184, by + 10, { size: 15, bold: true, align: 'right' });
+    cv.text('Reçu le :', 26, by + 23, { size: 9 }); cv.line(42, by + 23, 92, by + 23, { w: 0.3 });
+    cv.text('par :', 100, by + 23, { size: 9 }); cv.line(110, by + 23, 184, by + 23, { w: 0.3 });
+    fin = by + 30;
   } else {
-    cv.cadre(20, by, 170, 92, { r: 2 });
-    cv.text(d.mode === 'twint' ? 'À payer par TWINT' : 'À payer par TWINT (ou en espèces à la livraison)', 26, by + 10, { size: 13, bold: true });
-    cv.text('CHF ' + money(d.total), 184, by + 10, { size: 16, bold: true, align: 'right' });
-    if (d.twintImg) cv.image(d.twintImg, 26, by + 16, 52, 52); else cv.text('(QR TWINT : à ajouter dans l\'app)', 26, by + 40, { size: 8 });
-    let ty2 = by + 22; const x2 = 86;
-    const pas = (t, o = {}) => { cv.text(t, x2, ty2, Object.assign({ size: 10 }, o)); ty2 += o.gap || 6; };
-    pas('1.  Ouvrez l\'app TWINT et scannez ce code.');
-    pas('2.  Montant à entrer :', { gap: 7 }); cv.text('CHF ' + money(d.total), x2 + 8, ty2, { size: 15, bold: true }); ty2 += 10;
-    pas('3.  Envoyez-nous un message une fois payé,', { gap: 4.6 }); pas('     pour qu\'on relie votre paiement à votre commande :', { gap: 6 });
-    if (d.tel) pas('     WhatsApp ou SMS au ' + d.tel, { bold: true, gap: 5.4 });
-    pas('     « ' + trunc(msg, 62) + ' »', { size: 9, gap: 6 });
-    if (d.waLien) { drawQR(cv, d.waLien, 26, by + 70, 18, false); cv.text('Scannez pour écrire le message', 47, by + 78, { size: 8.5 }); cv.text('WhatsApp tout prêt.', 47, by + 82.5, { size: 8.5 }); }
-    if (d.mode !== 'twint') cv.text('Vous préférez les espèces ? Payez simplement à la personne qui livre.', 47, by + 88, { size: 8.5 });
+    /* Le paiement TWINT, en deux étapes, à côté du QR TWINT de la ferme */
+    const qw = 42, qh = d.twintImg ? qw * (d.twintRatio || 1.19) : qw, h = Math.max(qh + 18, 66) + (d.mode !== 'twint' ? 6 : 0);
+    cv.cadre(20, by, 170, h, bord);
+    cv.text('Paiement par TWINT', 26, by + 10, { size: 13, bold: true, color: R });
+    cv.text('CHF ' + money(d.total), 184, by + 10, { size: 15, bold: true, align: 'right' });
+    if (d.twintImg) cv.image(d.twintImg, 26, by + 14, qw, qh); else cv.text('(QR TWINT : à ajouter dans l\'app)', 26, by + 40, { size: 8 });
+    const x2 = 78, num1 = (n, yy) => { cv.cadre(x2, yy - 4.6, 6.4, 6.4, { r: 3.2, fill: deco ? STNIK.rouge : '#000000', color: deco ? STNIK.rouge : '#000000', w: 0.1 }); cv.text(String(n), x2 + 3.2, yy, { size: 10, bold: true, color: '#FFFFFF', align: 'center' }); };
+    let yy = by + 26;
+    num1(1, yy); cv.text(`Payez CHF ${money(d.total)} par TWINT`, x2 + 10, yy, { size: 11, bold: true });
+    cv.text('avec ce QR code.', x2 + 10, yy + 5.4, { size: 11 });
+    yy += 18;
+    num1(2, yy); cv.text('Envoyez-moi un message sur WhatsApp', x2 + 10, yy, { size: 11 });
+    cv.text(d.tel ? `ou par SMS au ${d.tel}` : 'ou par SMS', x2 + 10, yy + 5.4, { size: 11, bold: !!d.tel });
+    cv.text('pour confirmer votre paiement.', x2 + 10, yy + 10.8, { size: 11 });
+    if (d.no) cv.text(`Votre commande : n° ${d.no}`, x2 + 10, yy + 18, { size: 8.5, color: '#555555' });
+    if (d.mode !== 'twint') cv.text('Vous préférez les espèces ? Payez simplement à la personne qui livre.', 26, by + h - 4, { size: 8.5 });
+    fin = by + h;
   }
-  cv.text('Merci beaucoup !', 20, 282, { size: 10, bold: true });
+  if (deco) decoMerci(cv, deco, Math.min(fin + 8, 252));
   cv.text([E.nom, E.telephone, E.email].filter(Boolean).join(' · '), 20, 287, { size: 8 });
 }
 function invoicePdfBlob(inv) { const cv = pdfCanvas(); drawInvoice(cv, inv); return cv.doc.output('blob'); }
