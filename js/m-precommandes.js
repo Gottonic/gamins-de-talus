@@ -214,27 +214,48 @@ ACTIONS.pcCalculer = async (el) => {
     if (!pts.length) throw new Error(erreurs ? 'le service des adresses ne répond pas (réseau ?)' : 'aucune adresse trouvée');
     const depart = dep || pts[0].g, { route, km } = meilleurOrdre(depart, pts);
     const ordre = route.map((x) => x.p.key).concat(sans.sort((a, b) => cleRangement(a).localeCompare(cleRangement(b))).map((p) => p.key));
-    DB.put('cfg:tournee', Object.assign({}, T, { ordre, depart: dep || T.depart || null, calculeLe: new Date().toISOString(), km: Math.round(km) }));
+    DB.put('cfg:tournee', Object.assign({}, T, { ordre, depart: dep || T.depart || null, calculeLe: new Date().toISOString(), km: Math.round(km), aLaMain: false }));
     toast(`Ordre calculé : environ ${Math.round(km * 1.3)} km de route.${sans.length ? ` ${sans.length} adresse${sans.length > 1 ? 's' : ''} non trouvée${sans.length > 1 ? 's' : ''} (à la fin).` : ''}`, 6000);
   } catch (e) { toast('Calcul impossible : ' + e.message + '. Ordre par NPA et rue à la place.', 6000); }
   ACTIONS.pcTournee();
 };
 ACTIONS.pcMonter = (el) => {
   const l = ordreTournee().map((p) => p.key), i = l.indexOf(el.dataset.key), j = i + Number(el.dataset.d); if (i < 0 || j < 0 || j >= l.length) return;
-  [l[i], l[j]] = [l[j], l[i]]; DB.put('cfg:tournee', Object.assign({}, cfgTournee(), { ordre: l })); ACTIONS.pcTournee();
+  [l[i], l[j]] = [l[j], l[i]]; DB.put('cfg:tournee', Object.assign({}, cfgTournee(), { ordre: l, calculeLe: '', km: 0, aLaMain: true })); ACTIONS.pcTournee();
 };
-ACTIONS.pcOrdreNpa = () => { DB.put('cfg:tournee', Object.assign({}, cfgTournee(), { ordre: [], calculeLe: '', km: 0 })); ACTIONS.pcTournee(); };
+/* Glisser-déposer un arrêt par sa poignée ⠿ (souris ou doigt) ; l'ordre est gardé et suivi partout (factures, PDF, feuille, En route) */
+document.addEventListener('pointerdown', (e) => {
+  const h = e.target.closest && e.target.closest('.pc-poignee'); if (!h) return;
+  const li = h.closest('li[data-pc]'), ol = li && li.parentElement; if (!ol) return;
+  e.preventDefault(); li.classList.add('pc-glisse'); /* suivi sur toute la page : déplacer la ligne ferait perdre une capture du pointeur */
+  const sh = $('sheet');
+  const bouge = (ev) => {
+    const y = ev.clientY;
+    if (sh) { const r = sh.getBoundingClientRect(); if (y < r.top + 60) sh.scrollTop -= 12; else if (y > r.bottom - 60) sh.scrollTop += 12; }
+    const autres = [...ol.children].filter((x) => x !== li), apres = autres.find((x) => { const r = x.getBoundingClientRect(); return y < r.top + r.height / 2; });
+    if (apres) { if (li.nextElementSibling !== apres) ol.insertBefore(li, apres); } else if (ol.lastElementChild !== li) ol.appendChild(li);
+  };
+  const fin = () => {
+    document.removeEventListener('pointermove', bouge); document.removeEventListener('pointerup', fin); document.removeEventListener('pointercancel', fin); li.classList.remove('pc-glisse');
+    const ordre = [...ol.querySelectorAll('li[data-pc]')].map((x) => x.dataset.pc), avant = ordreTournee().map((p) => p.key);
+    if (ordre.join() === avant.join()) return;
+    DB.put('cfg:tournee', Object.assign({}, cfgTournee(), { ordre, calculeLe: '', km: 0, aLaMain: true })); ACTIONS.pcTournee();
+  };
+  document.addEventListener('pointermove', bouge); document.addEventListener('pointerup', fin); document.addEventListener('pointercancel', fin);
+});
+ACTIONS.pcOrdreNpa = () => { DB.put('cfg:tournee', Object.assign({}, cfgTournee(), { ordre: [], calculeLe: '', km: 0, aLaMain: false })); ACTIONS.pcTournee(); };
 function aChargerTxt(l) { const o = {}; for (const p of l) for (const x of p.lignes || []) o[x.prod] = (o[x.prod] || 0) + num(x.qte); return Object.entries(o).map(([k, q]) => `${qteTxt(q, (DB.get(k) || {}).unite)} ${esc((DB.get(k) || { nom: '?' }).nom)}`).join(' · '); }
 ACTIONS.pcTournee = () => {
   PC.retourTournee = true;
   const l = ordreTournee(), T = cfgTournee(), sansAdr = l.filter((p) => !adresseOk(contactPc(p))).length;
   if (!l.length) { PC.retourTournee = false; closeSheet(); toast('Tout est livré 🎉'); return; }
   openSheet(`${sheetHead('🚚 Tournée de livraison', `${l.length} arrêt${l.length > 1 ? 's' : ''} · à charger : ${aChargerTxt(l).replace(/<[^>]+>/g, '')}`)}<div class="sbody" data-tournee="1">
-    <p class="hint">Départ : ${esc(departTxt() || 'adresse de la ferme à remplir dans Réglages')}. ${T.calculeLe ? `Ordre calculé le ${fmtDate(String(T.calculeLe).slice(0, 10))} (≈ ${Math.round(num(T.km) * 1.3)} km).` : 'Rangé par NPA et par rue ; « Calculer » cherche le trajet le plus court.'}</p>
+    <p class="hint">Départ : ${esc(departTxt() || 'adresse de la ferme à remplir dans Réglages')}. ${T.aLaMain ? '<b>Ordre choisi à la main.</b>' : T.calculeLe ? `Ordre calculé le ${fmtDate(String(T.calculeLe).slice(0, 10))} (≈ ${Math.round(num(T.km) * 1.3)} km).` : 'Rangé par NPA et par rue ; « Calculer » cherche le trajet le plus court.'}</p>
+    <p class="hint" data-aide-garder>⠿ Glisse un arrêt pour changer l'ordre${T.aLaMain ? ' · <b>ordre choisi à la main</b>' : ''} : les factures et le PDF le suivent.</p>
     ${sansAdr ? `<p class="pc-alerte">⚠️ ${sansAdr} adresse${sansAdr > 1 ? 's' : ''} manquante${sansAdr > 1 ? 's' : ''} : touche le nom pour la compléter.</p>` : ''}
     <div class="row"><button class="btn primary small" type="button" data-act="pcCalculer">📍 Calculer le meilleur ordre</button><button class="btn small" type="button" data-act="pcImprimer">🖨 Imprimer la feuille</button><button class="btn small" type="button" data-act="pcPreparer">📦 Préparer</button><button class="btn small primary" type="button" data-act="pcRoute">🚚 Partir en livraison</button>${T.calculeLe ? '<button class="btn small" type="button" data-act="pcOrdreNpa">Ranger par NPA</button>' : ''}</div>
     <ol class="pc-tournee">${l.map((p, i) => { const c = contactPc(p) || {}, ok = adresseOk(c), tel = String(c.telephone || '').match(/\+?\d[\d\s]{7,}\d/);
-      return `<li><div class="pc-arret"><button type="button" class="pc-nom" data-act="pcEdit" data-key="${esc(p.key)}"><b>${esc(nomContactPc(p))}</b></button>${tel ? ` <a class="hint" href="tel:${esc(tel[0].replace(/[^+\d]/g, ''))}">${esc(c.telephone)}</a>` : ''}${typeof canauxCourt === 'function' && canauxCourt(c) ? ` <span class="hint" title="Moyens de contact préférés">${canauxCourt(c)}</span>` : ''}
+      return `<li data-pc="${esc(p.key)}"><button type="button" class="pc-poignee" aria-label="Glisser pour changer l'ordre" title="Glisser pour changer l'ordre">⠿</button><div class="pc-arret"><button type="button" class="pc-nom" data-act="pcEdit" data-key="${esc(p.key)}"><b>${esc(nomContactPc(p))}</b></button>${tel ? ` <a class="hint" href="tel:${esc(tel[0].replace(/[^+\d]/g, ''))}">${esc(c.telephone)}</a>` : ''}${typeof canauxCourt === 'function' && canauxCourt(c) ? ` <span class="hint" title="Moyens de contact préférés">${canauxCourt(c)}</span>` : ''}
         <div>${ok ? esc(adresseTxt(c)) : '<span class="bad">⚠️ adresse manquante</span>'}</div>
         <div class="hint">${quoiPc(p)} · ${chf(totalPc(p))}${payeTxt(p) ? ' · <b>' + payeTxt(p) + '</b>' : ''}${encaisseTxt(p) ? ' · ' + encaisseTxt(p) : ''}${p.remarque ? ' · 📝 ' + esc(p.remarque) : ''}</div></div>
         <div class="pc-arret-act"><button class="btn small" type="button" data-act="pcMonter" data-key="${esc(p.key)}" data-d="-1" aria-label="Monter"${i ? '' : ' disabled'}>↑</button><button class="btn small" type="button" data-act="pcMonter" data-key="${esc(p.key)}" data-d="1" aria-label="Descendre"${i < l.length - 1 ? '' : ' disabled'}>↓</button><button class="btn small primary" type="button" data-act="pcLivree" data-key="${esc(p.key)}">✓ Livrée</button></div></li>`; }).join('')}</ol>
