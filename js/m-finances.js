@@ -244,21 +244,21 @@ function etatsBanque() {
     if (tws.length) {
       const v = tws.filter((t) => t.versement && DB.get(t.versement));
       if (v.length === tws.length) return { lie: true, date: DB.get(v[0].versement).date };
-      return twJ && r.date <= twJ ? { lie: false, partiel: v.length > 0 } : null;
+      return twJ && r.date <= twJ ? { lie: false, partiel: v.length > 0 } : { attente: true };
     }
     if (o.rapproche) return { lie: true, date: String(o.rapproche).slice(0, 10) };
-    if (estTw) return twJ && r.date <= twJ ? { lie: false } : null;
+    if (estTw) return twJ && r.date <= twJ ? { lie: false } : { attente: true };
     if (/virement/i.test(r.moyen || '') || (r.src === 'facture' && o.payeePar !== 'especes')) return r.date <= jusqu ? { lie: false } : null;
     return null;
   };
 }
-const badgeBanque = (e) => (!e ? '' : e.lie ? ` <span class="tpill bq-lie" title="Retrouvé sur le relevé bancaire du ${fmtDate(e.date)}">🏦 ${fmtDateCourt(e.date)}</span>` : ` <span class="tpill bq-orph" title="Pas retrouvé sur les relevés bancaires importés${e.partiel ? ' (en partie)' : ''}">🏦 ${e.partiel ? 'en partie' : 'pas sur le relevé'}</span>`);
+const badgeBanque = (e) => (!e ? '' : e.attente ? ` <span class="tpill bq-att" title="TWINT verse 1 à 3 jours après la vente : sur le prochain relevé bancaire">🏦 à venir</span>` : e.lie ? ` <span class="tpill bq-lie" title="Retrouvé sur le relevé bancaire du ${fmtDate(e.date)}">🏦 ${fmtDateCourt(e.date)}</span>` : ` <span class="tpill bq-orph" title="Pas retrouvé sur les relevés bancaires importés${e.partiel ? ' (en partie)' : ''}">🏦 ${e.partiel ? 'en partie' : 'pas sur le relevé'}</span>`);
 function renderRecettes() {
   const ys = anneesFin(), eb = etatsBanque();
   let list = recettesToutes(); if (FIN.annee) list = list.filter((r) => yearOf(r.date) === FIN.annee);
   list.forEach((r) => { r.bq = eb(r); });
   const base = list, parCat = {}, moyens = {}; for (const r of base) { const c = compteRecette(r); parCat[c] = (parCat[c] || 0) + num(r.montant); moyens[r.moyen || '—'] = (moyens[r.moyen || '—'] || 0) + 1; }
-  const bqCle = (r) => (!r.bq ? 'na' : r.bq.lie ? 'lie' : 'orph'), nBq = { lie: 0, orph: 0 }; base.forEach((r) => { if (bqCle(r) !== 'na') nBq[bqCle(r)]++; });
+  const bqCle = (r) => (!r.bq ? 'na' : r.bq.attente ? 'att' : r.bq.lie ? 'lie' : 'orph'), nBq = { lie: 0, orph: 0, att: 0 }; base.forEach((r) => { if (bqCle(r) !== 'na') nBq[bqCle(r)]++; });
   list = list.filter((r) => finGarde('rMoyen', r.moyen || '—') && finGarde('rPar', r.par) && finGarde('rCat', compteRecette(r)) && finGarde('rBq', bqCle(r)));
   if (FIN.q) { const q = FIN.q.toLowerCase(); list = list.filter((r) => [r.libelle, r.ref, r.moyen, compteRecette(r), money(r.montant)].join(' ').toLowerCase().includes(q)); }
   list = trierFin('rec', list, { date: (r) => String(r.date), objet: (r) => r.libelle || '', compte: (r) => libCompte(compteRecette(r)), moyen: (r) => r.moyen || '', par: (r) => nomDe(r.par), montant: (r) => num(r.montant) });
@@ -271,7 +271,7 @@ function renderRecettes() {
       ${chipsAnnees(ys)}
       ${chipsFiltre('Moyen', 'rMoyen', Object.entries(moyens).sort((a, b) => b[1] - a[1]).map(([m, n]) => [m, m, n]))}
       ${chipsFiltre('Encaissé par', 'rPar', persOptions().map(([k, l]) => [k, l]))}
-      ${nBq.lie + nBq.orph ? chipsFiltre('Relevé bancaire', 'rBq', [['lie', '🏦 Retrouvées', nBq.lie], ['orph', 'Pas sur le relevé', nBq.orph]]) : ''}
+      ${nBq.lie + nBq.orph ? chipsFiltre('Relevé bancaire', 'rBq', [['lie', '🏦 Retrouvées', nBq.lie], ['orph', 'Pas sur le relevé', nBq.orph], ['att', 'À venir', nBq.att]].filter((x) => x[2])) : ''}
       ${selectFiltre('Catégories', 'rCat', Object.entries(parCat).sort((a, b) => b[1] - a[1]).map(([c, t]) => [c, compteCourt(c), Math.round(t)]))}
     </div>
     ${list.length ? `<div class="table-wrap"><table class="list"><thead><tr>${thTri('rec', 'date', 'Date')}${thTri('rec', 'objet', 'Client / libellé')}${thTri('rec', 'compte', 'Catégorie')}${thTri('rec', 'moyen', 'Moyen')}${thTri('rec', 'par', 'Encaissé par')}${thTri('rec', 'montant', 'Montant', true)}</tr></thead><tbody>${list.map((r) => r.src === 'facture'
