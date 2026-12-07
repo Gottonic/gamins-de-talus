@@ -231,11 +231,32 @@ ACTIONS.depCsv = () => {
 };
 
 /* ---------- Recettes ---------- */
+/* Une recette et le relevé bancaire : reliée (on voit la date du relevé), orpheline (pas retrouvée sur un relevé déjà importé),
+   ou rien (espèces, ou après le dernier relevé importé). TWINT : par ses paiements reliés à un versement. */
+function etatsBanque() {
+  const parUtil = {}; for (const t of DB.all('tw:')) if (t.utilise) (parUtil[t.utilise] = parUtil[t.utilise] || []).push(t);
+  const jusqu = (typeof cfgBanque === 'function' && cfgBanque().jusquau) || '';
+  return (r) => {
+    if (!jusqu || /esp[eè]ces/i.test(r.moyen || '')) return null;
+    const o = DB.get(r.key) || {}, tws = parUtil[r.key] || [];
+    if (tws.length) {
+      const v = tws.filter((t) => t.versement && DB.get(t.versement));
+      if (v.length === tws.length) return { lie: true, date: DB.get(v[0].versement).date };
+      return r.date < jusqu ? { lie: false, partiel: v.length > 0 } : null;
+    }
+    if (o.rapproche) return { lie: true, date: String(o.rapproche).slice(0, 10) };
+    if (/twint|virement/i.test(r.moyen || '') || (r.src === 'facture' && o.payeePar !== 'especes')) return r.date <= jusqu ? { lie: false } : null;
+    return null;
+  };
+}
+const badgeBanque = (e) => (!e ? '' : e.lie ? ` <span class="tpill bq-lie" title="Retrouvé sur le relevé bancaire du ${fmtDate(e.date)}">🏦 ${fmtDateCourt(e.date)}</span>` : ` <span class="tpill bq-orph" title="Pas retrouvé sur les relevés bancaires importés${e.partiel ? ' (en partie)' : ''}">🏦 ${e.partiel ? 'en partie' : 'pas sur le relevé'}</span>`);
 function renderRecettes() {
-  const ys = anneesFin();
+  const ys = anneesFin(), eb = etatsBanque();
   let list = recettesToutes(); if (FIN.annee) list = list.filter((r) => yearOf(r.date) === FIN.annee);
+  list.forEach((r) => { r.bq = eb(r); });
   const base = list, parCat = {}, moyens = {}; for (const r of base) { const c = compteRecette(r); parCat[c] = (parCat[c] || 0) + num(r.montant); moyens[r.moyen || '—'] = (moyens[r.moyen || '—'] || 0) + 1; }
-  list = list.filter((r) => finGarde('rMoyen', r.moyen || '—') && finGarde('rPar', r.par) && finGarde('rCat', compteRecette(r)));
+  const bqCle = (r) => (!r.bq ? 'na' : r.bq.lie ? 'lie' : 'orph'), nBq = { lie: 0, orph: 0 }; base.forEach((r) => { if (bqCle(r) !== 'na') nBq[bqCle(r)]++; });
+  list = list.filter((r) => finGarde('rMoyen', r.moyen || '—') && finGarde('rPar', r.par) && finGarde('rCat', compteRecette(r)) && finGarde('rBq', bqCle(r)));
   if (FIN.q) { const q = FIN.q.toLowerCase(); list = list.filter((r) => [r.libelle, r.ref, r.moyen, compteRecette(r), money(r.montant)].join(' ').toLowerCase().includes(q)); }
   list = trierFin('rec', list, { date: (r) => String(r.date), objet: (r) => r.libelle || '', compte: (r) => libCompte(compteRecette(r)), moyen: (r) => r.moyen || '', par: (r) => nomDe(r.par), montant: (r) => num(r.montant) });
   const tot = list.reduce((a, r) => a + num(r.montant), 0);
@@ -247,11 +268,12 @@ function renderRecettes() {
       ${chipsAnnees(ys)}
       ${chipsFiltre('Moyen', 'rMoyen', Object.entries(moyens).sort((a, b) => b[1] - a[1]).map(([m, n]) => [m, m, n]))}
       ${chipsFiltre('Encaissé par', 'rPar', persOptions().map(([k, l]) => [k, l]))}
+      ${nBq.lie + nBq.orph ? chipsFiltre('Relevé bancaire', 'rBq', [['lie', '🏦 Retrouvées', nBq.lie], ['orph', 'Pas sur le relevé', nBq.orph]]) : ''}
       ${selectFiltre('Catégories', 'rCat', Object.entries(parCat).sort((a, b) => b[1] - a[1]).map(([c, t]) => [c, compteCourt(c), Math.round(t)]))}
     </div>
     ${list.length ? `<div class="table-wrap"><table class="list"><thead><tr>${thTri('rec', 'date', 'Date')}${thTri('rec', 'objet', 'Client / libellé')}${thTri('rec', 'compte', 'Catégorie')}${thTri('rec', 'moyen', 'Moyen')}${thTri('rec', 'par', 'Encaissé par')}${thTri('rec', 'montant', 'Montant', true)}</tr></thead><tbody>${list.map((r) => r.src === 'facture'
-      ? `<tr class="click" data-act="go" data-href="#/factures/voir/${encodeURIComponent(r.key)}"><td class="num">${fmtDate(r.date)}</td><td>${esc(r.libelle)} <span class="tpill">${esc(r.ref)}</span></td><td title="${esc(libCompte(compteRecette(r)))}" class="num">${esc(compteRecette(r))}</td><td>${esc(r.moyen)}</td><td>${esc(nomDe(r.par))}</td><td class="r num">${money(r.montant)}</td></tr>`
-      : `<tr class="click" data-act="recEdit" data-key="${esc(r.key)}"><td class="num">${fmtDate(r.date)}</td><td>${esc(r.libelle || '—')}</td><td title="${esc(libCompte(compteRecette(r)))}" class="num">${esc(compteRecette(r))}</td><td>${esc(r.moyen)}</td><td>${esc(nomDe(r.par))}</td><td class="r num">${money(r.montant)}</td></tr>`).join('')}</tbody>
+      ? `<tr class="click" data-act="go" data-href="#/factures/voir/${encodeURIComponent(r.key)}"><td class="num">${fmtDate(r.date)}</td><td>${esc(r.libelle)} <span class="tpill">${esc(r.ref)}</span>${badgeBanque(r.bq)}</td><td title="${esc(libCompte(compteRecette(r)))}" class="num">${esc(compteRecette(r))}</td><td>${esc(r.moyen)}</td><td>${esc(nomDe(r.par))}</td><td class="r num">${money(r.montant)}</td></tr>`
+      : `<tr class="click" data-act="recEdit" data-key="${esc(r.key)}"><td class="num">${fmtDate(r.date)}</td><td>${esc(r.libelle || '—')}${badgeBanque(r.bq)}</td><td title="${esc(libCompte(compteRecette(r)))}" class="num">${esc(compteRecette(r))}</td><td>${esc(r.moyen)}</td><td>${esc(nomDe(r.par))}</td><td class="r num">${money(r.montant)}</td></tr>`).join('')}</tbody>
       <tfoot><tr><td colspan="5">${list.length} recette${list.length > 1 ? 's' : ''}</td><td class="r num">${money(tot)}</td></tr></tfoot></table></div>` : '<p class="empty">Aucune recette pour cette période.</p>'}</div>`;
 }
 ACTIONS.recEdit = (el) => {

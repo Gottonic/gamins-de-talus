@@ -69,7 +69,7 @@ function bqVersementTwint(l) {
   const rec = (typeof recettesToutes === 'function' ? recettesToutes() : []).filter((r) => /twint/i.test(r.moyen || '') && r.date >= addDays(jour, -1) && r.date <= addDays(jour, 2)), recS = r2(rec.reduce((a, r) => a + num(r.montant), 0));
   const noms = [...new Set(rec.map((r) => esc(r.libelle || r.client || '')).filter(Boolean))].slice(0, 3).join(', ');
   const info = rec.length ? ` Recettes TWINT notées du ${fmtDateCourt(addDays(jour, -1))} au ${fmtDateCourt(addDays(jour, 2))} : ${chf(recS)}${noms ? ` (${noms})` : ''}.` : ` Aucune recette TWINT notée du ${fmtDateCourt(addDays(jour, -1))} au ${fmtDateCourt(addDays(jour, 2))}.`;
-  const manq = tws.length ? (d > 0 ? d : 0) : brut, options = (manq > 0 && !att.length ? [['ajout', `Ajouter ${chf(manq)} aux ventes directes du ${fmtDate(jour)} (des ventes pas encore notées)`]] : []).concat([['frais', `Ces ventes sont déjà notées : relier le versement et enregistrer seulement les frais (${chf(frais)})`]]);
+  const manq = tws.length ? (d > 0 ? d : 0) : brut, options = (manq > 0 && !att.length ? [['ajout', `Ajouter ${chf(manq)} aux ventes directes du ${fmtDate(jour)} (des ventes pas encore notées)`]] : []).concat([['frais', `Ces ventes sont déjà notées : relier le versement et enregistrer seulement les frais (${chf(frais)})`], ['ignorer', 'Pas pour GDT : ne plus proposer ce versement']]);
   if (!tws.length) return Object.assign(base, { cl: 'ecart', manque: brut, options, why: `Aucun paiement TWINT noté dans l'app le ${fmtDate(jour)} (TWINT : ${chf(brut)} brut).${info}${att.length > 1 ? ` ${att.length} commandes TWINT attendues ont ce montant : à relier à la main (« TWINT attendus »).` : ''}` });
   return Object.assign(base, { cl: 'ecart', manque: manq, options, why: `App : ${chf(S)} (${tws.length} paiement${tws.length > 1 ? 's' : ''} : ${tws.map((t) => money(t.montant)).join(' + ')}) · TWINT : ${chf(brut)} → ${d > 0 ? `il manque ${chf(d)} dans l'app` : `${chf(-d)} de trop dans l'app (un paiement compté deux fois, ou d'un autre jour ?)`}.${info}` });
 }
@@ -85,7 +85,7 @@ function bqFacture(l, facs, pris) {
   if (st.some((s) => s === 'annulee')) return Object.assign(base, { cl: 'ecart', why: 'Facture annulée dans l\'app : à rembourser, ou à rétablir ?' });
   if (Math.abs(tot - l.montant) > 0.005) {
     const trop = r2(l.montant - tot);
-    return Object.assign(base, { cl: 'ecart', trop, options: trop > 0 && !st.some((s) => s === 'payee') ? [['don', `Marquer la facture payée, et les ${chf(trop)} en plus comme don / arrondi`]] : [], why: `Reçu ${chf(l.montant)}, la facture fait ${chf(tot)} (${trop < 0 ? 'paiement partiel ? à régler à la main' : 'payé en trop : un arrondi ou un don ?'}).` });
+    return Object.assign(base, { cl: 'ecart', trop, options: (trop > 0 && !st.some((s) => s === 'payee') ? [['don', `Marquer la facture payée, et les ${chf(trop)} en plus comme don / arrondi`]] : []).concat([['ignorer', 'Déjà réglé à la main : ne plus le proposer']]), why: `Reçu ${chf(l.montant)}, la facture fait ${chf(tot)} (${trop < 0 ? 'paiement partiel ? à régler à la main' : 'payé en trop : un arrondi ou un don ?'}).` });
   }
   fs.forEach((f) => pris.add(f.key));
   const dejaPayee = st.every((s) => s === 'payee');
@@ -115,6 +115,7 @@ function bqDepense(l, tit, pris) {
 function bqAppliquer(p, choix) {
   const l = p.l, tit = (typeof titulaireCompte === 'function' && titulaireCompte()) || Sync.me || '', bk = 'bq:' + l.h, rap = `${l.date} ${money(Math.abs(l.montant))}`;
   const garde = { h: l.h, date: l.date, montant: l.montant, type: p.type, le: new Date().toISOString(), par: Sync.me || '' };
+  if (choix === 'ignorer') { DB.put(bk, Object.assign(garde, { type: 'ignore', quoi: p.titre })); return; } /* pas pour GDT, ou réglé à la main : plus proposé */
   if (p.type === 'twint') {
     let tws = p.tws;
     if (p.vers) {
@@ -142,7 +143,7 @@ function bqAppliquer(p, choix) {
   } else if (p.type === 'facture' || p.type === 'vente') {
     if (choix === 'don' && p.trop > 0) {
       const f0 = DB.get(p.facs[0]) || {};
-      DB.put('rec:bqd-' + l.h, { date: l.date, montant: p.trop, moyen: 'Virement', par: tit, client: (f0.client && f0.client.nom) || '', libelle: `Don / arrondi avec le paiement de la facture ${f0.numero || ''}`, cree: new Date().toISOString(), creePar: Sync.me || '' });
+      DB.put('rec:bqd-' + l.h, { rapproche: rap, date: l.date, montant: p.trop, moyen: 'Virement', par: tit, client: (f0.client && f0.client.nom) || '', libelle: `Don / arrondi avec le paiement de la facture ${f0.numero || ''}`, cree: new Date().toISOString(), creePar: Sync.me || '' });
       garde.don = 'rec:bqd-' + l.h;
     }
     for (const k of p.facs) {
@@ -222,10 +223,11 @@ document.addEventListener('change', async (e) => {
 });
 FORMS.bqValider = (v) => {
   const l = BQ.props.map((p, i) => [p, i]).filter(([, i]) => v['bq_' + i]); if (!l.length) { toast('Rien de coché.'); return; }
-  const n = { twint: 0, facture: 0, vente: 0, depense: 0 };
-  for (const [p, i] of l) { bqAppliquer(p, v['bq_' + i] === true ? '' : v['bq_' + i]); n[p.type]++; }
+  const n = { twint: 0, facture: 0, vente: 0, depense: 0, ignore: 0 };
+  for (const [p, i] of l) { const c = v['bq_' + i] === true ? '' : v['bq_' + i]; bqAppliquer(p, c); n[c === 'ignorer' ? 'ignore' : p.type]++; }
   const fin = BQ.stats ? BQ.stats.a : ''; if (fin && fin > (cfgBanque().jusquau || '')) DB.put('cfg:banque', Object.assign({}, cfgBanque(), { jusquau: fin, le: new Date().toISOString() }));
-  BQ.fait = [n.facture + n.vente ? `${n.facture + n.vente} paiement${n.facture + n.vente > 1 ? 's' : ''} de facture ou vente` : '', n.twint ? `${n.twint} versement${n.twint > 1 ? 's' : ''} TWINT (frais enregistrés)` : '', n.depense ? `${n.depense} dépense${n.depense > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ') + ' : reliés.';
+  const faits = [n.facture + n.vente ? `${n.facture + n.vente} paiement${n.facture + n.vente > 1 ? 's' : ''} de facture ou vente` : '', n.twint ? `${n.twint} versement${n.twint > 1 ? 's' : ''} TWINT (frais enregistrés)` : '', n.depense ? `${n.depense} dépense${n.depense > 1 ? 's' : ''}` : ''].filter(Boolean);
+  BQ.fait = (faits.length ? faits.join(' · ') + ' : reliés.' : '') + (n.ignore ? ` ${n.ignore} ligne${n.ignore > 1 ? 's' : ''} mise${n.ignore > 1 ? 's' : ''} de côté (plus proposée${n.ignore > 1 ? 's' : ''}).` : '');
   /* On relit l'analyse : ce qui vient d'être relié n'est plus proposé ; le reste du fichier est oublié à la fermeture */
   BQ.props = BQ.props.filter((p, i) => !v['bq_' + i] && !DB.get('bq:' + p.l.h));
   if (BQ.stats) BQ.stats.dejaN += l.length;
