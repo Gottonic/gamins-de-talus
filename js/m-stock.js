@@ -880,7 +880,9 @@ function importerTransactionsTwint(tx) {
 function majFraisTwint(mois) {
   let tot = 0;
   for (const m of mois) {
-    const l = DB.all('tw:').filter((t) => String(t.date).slice(0, 7) === m && num(t.frais) > 0), f = r2(l.reduce((a, t) => a + num(t.frais), 0));
+    /* + les frais des versements TWINT reliés sans leurs paiements (ventes notées autrement : relevé bancaire) */
+    const l = DB.all('tw:').filter((t) => String(t.date).slice(0, 7) === m && num(t.frais) > 0), bs = DB.all('bq:').filter((b) => b.fraisSeul && String(b.jour).slice(0, 7) === m);
+    const f = r2(l.reduce((a, t) => a + num(t.frais), 0) + bs.reduce((a, b) => a + num(b.frais), 0));
     const k = 'dep:twfrais-' + m, old = DB.get(k); if (!f && !old) continue; tot += f;
     const [Y, M] = m.split('-').map(Number), fin = isoDate(new Date(Y, M, 0, 12)), d = fin > todayISO() ? todayISO() : fin;
     const nomMois = new Date(m + '-15T12:00').toLocaleDateString('fr-CH', { month: 'long', year: 'numeric' });
