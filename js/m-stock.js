@@ -269,7 +269,7 @@ function renderSelfService() {
     const o = agg.get(k) || { nom, u, q: 0, v: 0 }, q = Math.max(0, num(l.qte) - num((m.retours || {})[i])); o.q += q; o.v += q * num(l.prix); agg.set(k, o); });
   const aggL = [...agg.values()].sort((a, b) => b.v - a.v);
   return `${articlesHtml()}
-    <div class="row"><button class="btn primary" type="button" data-act="selfNouveau">🧺 Remplir le stand</button><button class="btn" type="button" data-act="standCompter">🧮 Compter le stand</button><button class="btn" type="button" data-act="ardNouveau">+ Payé par message</button><button class="btn" type="button" data-act="twImport">Importer le relevé TWINT</button><a class="btn" href="#/factures/selfstats">📊 Statistiques</a></div>
+    <div class="row"><button class="btn primary" type="button" data-act="selfNouveau">🧺 Remplir le stand</button><button class="btn" type="button" data-act="standCompter">🧮 Compter le stand</button><button class="btn" type="button" data-act="ardNouveau">+ Payé par message / mail</button><button class="btn" type="button" data-act="twImport">Importer le relevé TWINT</button><a class="btn" href="#/factures/selfstats">📊 Statistiques</a></div>
     ${rat ? `<div class="panel between"><span>🌱 ${rat} produit${rat > 1 ? 's' : ''} d'anciennes mises en vente : à compter comme récolte, ou pas.</span><button class="btn primary small" type="button" data-act="selfRattrapage">Voir et compter</button></div>` : ''}
     <div class="panel stand${E.aRemplir ? ' a-remplir' : ''}"><div class="between"><h2>Sur le stand</h2><span class="v-stand">≈ ${chf(Math.max(0, E.estime))}</span></div>
       ${E.aRemplir ? (() => { const pr = priseStand(); return `<div class="banner stand-alerte"><span>🧺 Le stand est presque vide (moins de ${chf(R.seuil)} de marchandise)${pr ? ` : <b>${esc(pr.par === Sync.me ? 'tu t\'en occupes' : nomDe(pr.par) + ' s\'en occupe')}</b>.` : ' : il est temps de le remplir.'}</span>${pr ? (pr.par === Sync.me ? '<button class="btn small" type="button" data-act="standPrise" data-off="1">Annuler</button>' : '') : '<button class="btn small primary" type="button" data-act="standPrise">Je m\'en occupe</button>'}</div>`; })() : ''}
@@ -576,8 +576,8 @@ FORMS.art = (v) => {
   closeSheet(); toast('Article enregistré.');
 };
 
-/* ---------- Payé par message (SMS / WhatsApp) : à facturer en fin de saison ----------
-   ard:<id> = { date, contactId, montant, note, self (mise en vente, facultatif), par, facture (clé de la facture une fois faite) }
+/* ---------- Payé par message (SMS / WhatsApp) ou par mail : à facturer en fin de mois ----------
+   ard:<id> = { date, contactId, montant, note, self (mise en vente, facultatif), par, canal ('message' | 'mail'), facture (clé de la facture une fois faite) }
    Ce n'est pas encore une recette : la recette, c'est la facture (payée). */
 const paiementsMessage = () => DB.all('ard:').sort((a, b) => String(b.date).localeCompare(String(a.date)));
 const chiffresTel = (s) => String(s || '').replace(/\D/g, '').replace(/^(0041|41)/, '0').slice(-9);
@@ -594,45 +594,66 @@ function paiementsMessageHtml() {
   if (!l.length) return '';
   const parC = {}; for (const x of af) { (parC[x.contactId] = parC[x.contactId] || []).push(x); }
   const du = ardAFacturer();
-  return `<div class="panel"><div class="between"><h2>Payé par message · à facturer ${chf(af.reduce((a, x) => a + num(x.montant), 0))}</h2>${af.length ? '<button class="btn small primary" type="button" data-act="ardFacturer">Facturer…</button>' : ''}</div>
+  return `<div class="panel"><div class="between"><h2>Payé par message ou mail · à facturer ${chf(af.reduce((a, x) => a + num(x.montant), 0))}</h2>${af.length ? '<button class="btn small primary" type="button" data-act="ardFacturer">Facturer…</button>' : ''}</div>
     ${du.length ? `<p class="banner">🧾 Fin du mois : ${du.length} achat${du.length > 1 ? 's' : ''} payé${du.length > 1 ? 's' : ''} par message à facturer (${chf(du.reduce((a, x) => a + num(x.montant), 0))}).</p>` : ''}
-    ${Object.entries(parC).map(([ck, xs]) => { const c = DB.get(ck) || {}; return `<details class="ard"><summary><b>${esc(displayName(c))}</b> <span class="hint">${esc(c.telephone || '')}</span> · ${xs.length} achat${xs.length > 1 ? 's' : ''} · <b>${chf(xs.reduce((a, x) => a + num(x.montant), 0))}</b></summary>
-      ${xs.map((x) => `<div class="row ard-l"><span>${fmtDate(x.date)}</span><span style="flex:1" class="hint">${x.self && DB.get(x.self) ? esc((DB.get(x.self).lieu || 'Self-service') + ' du ' + fmtDateCourt(DB.get(x.self).date)) : ''}</span><b>${chf(x.montant)}</b><button class="btn link small" type="button" data-act="ardEdit" data-key="${esc(x.key)}">modifier</button></div>`).join('')}</details>`; }).join('') || '<p class="hint">Tout est facturé.</p>'}
+    ${Object.entries(parC).map(([ck, xs]) => { const c = DB.get(ck) || {}; return `<details class="ard"><summary><b>${esc(displayName(c))}</b> <span class="hint">${esc(c.telephone || c.email || '')}</span> · ${xs.length} achat${xs.length > 1 ? 's' : ''} · <b>${chf(xs.reduce((a, x) => a + num(x.montant), 0))}</b></summary>
+      ${xs.map((x) => `<div class="row ard-l"><span>${fmtDate(x.date)}${x.canal === 'mail' ? ' ✉️' : ''}</span><span style="flex:1" class="hint">${x.self && DB.get(x.self) ? esc((DB.get(x.self).lieu || 'Self-service') + ' du ' + fmtDateCourt(DB.get(x.self).date)) : ''}</span><b>${chf(x.montant)}</b><button class="btn link small" type="button" data-act="ardEdit" data-key="${esc(x.key)}">modifier</button></div>`).join('')}</details>`; }).join('') || '<p class="hint">Tout est facturé.</p>'}
     ${l.length > af.length ? `<p class="hint">${l.length - af.length} paiement(s) déjà facturé(s).</p>` : ''}</div>`;
 }
 ACTIONS.ardNouveau = (el) => ACTIONS.ardEdit({ dataset: { key: '', self: el.dataset.self || '' } });
+const mailNorm = (e) => String(e || '').trim().toLowerCase();
+const mailOk = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
+const contactParMail = (e) => { const m = mailNorm(e); return mailOk(m) ? tousContacts().find((x) => mailNorm(x.email) === m || mailNorm(x.emailFacture) === m) : null; };
 ACTIONS.ardEdit = (el) => {
   const k = el.dataset.key || '', x = k ? DB.get(k) : { date: todayISO(), self: el.dataset.self || (misesEnVente().find((s) => s.statut !== 'close') || {}).key || '' };
-  const c = x.contactId ? DB.get(x.contactId) : null, ouvertes = misesEnVente().filter((s) => s.statut !== 'close' || s.key === x.self);
-  const avecTel = tousContacts().filter((t) => t.telephone).sort(byName);
-  openSheet(`${sheetHead(k ? 'Paiement par message' : 'Nouveau paiement par message')}<form class="sbody form" data-form="ard" id="ard-form"><input type="hidden" name="key" value="${esc(k)}">
-    ${inp('ad-tel', 'Numéro de téléphone', c ? c.telephone : '', { name: 'tel', type: 'tel', req: true, attrs: { list: 'ad-tels', autocomplete: 'off', placeholder: '079 123 45 67', autofocus: k ? undefined : '' } })}
+  const c = x.contactId ? DB.get(x.contactId) : null, canal = x.canal === 'mail' ? 'mail' : 'message';
+  const avecTel = tousContacts().filter((t) => t.telephone).sort(byName), avecMail = tousContacts().filter((t) => t.email).sort(byName);
+  openSheet(`${sheetHead(k ? 'Paiement par message ou mail' : 'Nouveau paiement par message ou mail')}<form class="sbody form" data-form="ard" id="ard-form"><input type="hidden" name="key" value="${esc(k)}">
+    <div class="field"><span class="flabel">Reçu par</span><div class="row">
+      <label class="row" style="font-size:15px"><input type="radio" name="canal" value="message"${canal === 'message' ? ' checked' : ''}> 📱 SMS / WhatsApp</label>
+      <label class="row" style="font-size:15px"><input type="radio" name="canal" value="mail"${canal === 'mail' ? ' checked' : ''}> ✉️ Mail</label></div></div>
+    <div id="ad-par-tel">${inp('ad-tel', 'Numéro de téléphone', c ? c.telephone : '', { name: 'tel', type: 'tel', attrs: { list: 'ad-tels', autocomplete: 'off', placeholder: '079 123 45 67' } })}</div>
+    <div id="ad-par-mail">${inp('ad-email', 'Adresse e-mail', c ? (c.email || '') : '', { name: 'mail', type: 'email', attrs: { list: 'ad-mails', autocomplete: 'off', placeholder: 'nom@exemple.ch' } })}</div>
     <datalist id="ad-tels">${avecTel.map((t) => `<option value="${esc(t.telephone)}">${esc(displayName(t))}</option>`).join('')}</datalist>
+    <datalist id="ad-mails">${avecMail.map((t) => `<option value="${esc(t.email)}">${esc(displayName(t))}</option>`).join('')}</datalist>
     <p class="hint" id="ad-qui">${c ? '👤 ' + esc(displayName(c)) : ''}</p>
     <fieldset class="ta-partie" id="ad-nouveau" hidden><legend>Nouveau contact</legend>
       <div class="grid2">${inp('ad-pre', 'Prénom', '', { name: 'prenom' })}${inp('ad-nom', 'Nom', '', { name: 'nomFamille' })}</div>
       <div class="grid2">${inp('ad-rue', 'Rue', '', { name: 'rue' })}${inp('ad-no', 'N°', '', { name: 'numero' })}${inp('ad-npa', 'NPA', '', { name: 'npa', attrs: { inputmode: 'numeric' } })}${inp('ad-loc', 'Localité', '', { name: 'localite' })}</div>
-      ${inp('ad-mail', 'E-mail (facultatif)', '', { name: 'email', type: 'email' })}
+      <div id="ad-n-mail">${inp('ad-mail', 'E-mail (facultatif)', '', { name: 'email', type: 'email' })}</div>
+      <div id="ad-n-tel">${inp('ad-tel2', 'Téléphone (facultatif)', '', { name: 'tel2', type: 'tel' })}</div>
       ${txt('ad-rem', 'Remarque (facultatif)', '', { name: 'remarque', rows: 2 })}
-      <p class="hint">L'adresse sert à la facture des achats par message (en fin de mois) ; avec l'e-mail, on peut la lui envoyer directement.</p></fieldset>
+      <p class="hint">L'adresse sert à la facture des achats par message ou mail (en fin de mois) ; avec l'e-mail, on peut la lui envoyer directement.</p></fieldset>
     <div class="grid2">${inp('ad-m', 'Montant CHF', x.montant ?? '', { name: 'montant', type: 'number', req: true, attrs: { step: '0.05', min: '0', inputmode: 'decimal' } })}${inp('ad-d', 'Date', x.date, { name: 'date', type: 'date' })}</div>
     <input type="hidden" name="self" value="${esc(x.self || '')}">
     ${x.facture ? `<p class="hint">Déjà facturé (${esc((DB.get(x.facture) || {}).numero || '')}).</p>` : ''}
     <div class="row-end">${k && !x.facture ? `<button class="btn danger" type="button" data-act="delItem" data-key="${esc(k)}" data-what="ce paiement">Supprimer</button>` : ''}<button class="btn primary" type="submit">Enregistrer</button></div></form>`);
-  const t = $('ad-tel'), maj = () => { const cc = contactParTel(t.value); $('ad-qui').textContent = cc ? '👤 ' + displayName(cc) : chiffresTel(t.value).length >= 9 ? 'Nouveau numéro : un contact sera créé.' : ''; $('ad-nouveau').hidden = !!cc || chiffresTel(t.value).length < 9; };
-  t.addEventListener('input', maj); maj();
+  const t = $('ad-tel'), m = $('ad-email'), f = $('ard-form');
+  const maj = () => {
+    const parMail = (f.querySelector('input[name="canal"]:checked') || {}).value === 'mail';
+    $('ad-par-tel').hidden = parMail; $('ad-par-mail').hidden = !parMail; t.required = !parMail; m.required = parMail;
+    $('ad-n-mail').hidden = parMail; $('ad-n-tel').hidden = !parMail;
+    const cc = parMail ? contactParMail(m.value) : contactParTel(t.value), complet = parMail ? mailOk(m.value) : chiffresTel(t.value).length >= 9;
+    $('ad-qui').textContent = cc ? '👤 ' + displayName(cc) : complet ? (parMail ? 'Nouvelle adresse' : 'Nouveau numéro') + ' : un contact sera créé.' : '';
+    $('ad-nouveau').hidden = !!cc || !complet;
+  };
+  t.addEventListener('input', maj); m.addEventListener('input', maj);
+  f.querySelectorAll('input[name="canal"]').forEach((r) => r.addEventListener('change', () => { maj(); (r.value === 'mail' ? m : t).focus(); }));
+  maj(); if (!k) (canal === 'mail' ? m : t).focus();
 };
 FORMS.ard = (v) => {
   const m = num(v.montant); if (!(m > 0)) { toast('Indique le montant.'); return; }
-  if (chiffresTel(v.tel).length < 9) { toast('Indique un numéro de téléphone complet.'); return; }
-  let c = contactParTel(v.tel), ck = c ? c.key : '';
+  const parMail = v.canal === 'mail';
+  if (parMail ? !mailOk(v.mail) : chiffresTel(v.tel).length < 9) { toast(parMail ? 'Indique une adresse e-mail complète.' : 'Indique un numéro de téléphone complet.'); return; }
+  let c = parMail ? contactParMail(v.mail) : contactParTel(v.tel), ck = c ? c.key : '';
+  const email = parMail ? String(v.mail).trim() : String(v.email || '').trim(), tel = parMail ? String(v.tel2 || '').trim() : String(v.tel).trim();
   if (!c) {
-    const manque = [!String(v.prenom || v.nomFamille || '').trim() && 'le nom', !String(v.rue || '').trim() && 'la rue', !String(v.npa || '').trim() && 'le NPA', !String(v.localite || '').trim() && 'la localité', String(v.email || '').trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v.email || '').trim()) && 'un e-mail valide (ou laisse vide)'].filter(Boolean);
+    const manque = [!String(v.prenom || v.nomFamille || '').trim() && 'le nom', !String(v.rue || '').trim() && 'la rue', !String(v.npa || '').trim() && 'le NPA', !String(v.localite || '').trim() && 'la localité', email && !mailOk(email) && 'un e-mail valide (ou laisse vide)'].filter(Boolean);
     if (manque.length) { toast('Nouveau contact : il manque ' + manque.join(', ') + '.', 5000); return; }
   }
-  if (!c) { ck = 'ct:' + uid('c'); const nom = nomComplet(v.prenom, v.nomFamille) || String(v.tel).trim(); DB.put(ck, { prenom: v.prenom || '', nomFamille: v.nomFamille || '', nom, telephone: String(v.tel).trim(), rue: String(v.rue || '').trim(), numero: String(v.numero || '').trim(), npa: String(v.npa || '').trim(), localite: String(v.localite || '').trim(), email: String(v.email || '').trim(), type: 'particulier', notes: (v.remarque ? v.remarque.trim() + '\n' : '') + 'Créé depuis un paiement par message (self-service).', cree: new Date().toISOString() }); }
+  if (!c) { ck = 'ct:' + uid('c'); const nom = nomComplet(v.prenom, v.nomFamille) || tel || email; DB.put(ck, { prenom: v.prenom || '', nomFamille: v.nomFamille || '', nom, telephone: tel, rue: String(v.rue || '').trim(), numero: String(v.numero || '').trim(), npa: String(v.npa || '').trim(), localite: String(v.localite || '').trim(), email, type: 'particulier', notes: (v.remarque ? v.remarque.trim() + '\n' : '') + `Créé depuis un paiement par ${parMail ? 'mail' : 'message'} (self-service).`, cree: new Date().toISOString() }); }
   const k = v.key || 'ard:' + uid('d');
-  DB.put(k, Object.assign({}, DB.get(k) || { cree: new Date().toISOString(), par: Sync.me || '' }, { date: v.date || todayISO(), contactId: ck, montant: r2(m), self: v.self || '' }));
+  DB.put(k, Object.assign({}, DB.get(k) || { cree: new Date().toISOString(), par: Sync.me || '' }, { date: v.date || todayISO(), contactId: ck, montant: r2(m), self: v.self || '', canal: parMail ? 'mail' : 'message' }));
   closeSheet(); toast(`${chf(m)} noté pour ${displayName(DB.get(ck))}.`);
 };
 /* Facturer (chaque fin de mois) : une facture par personne (une ligne par mois), avec le QR pour payer */
@@ -657,7 +678,7 @@ FORMS.ardFacturer = (v) => {
     const n = prochainNumero(date), emetteur = { nom: s.nom, titulaire: s.titulaire, rue: s.rue, numero: s.numero, npa: s.npa, localite: s.localite, telephone: s.telephone, email: s.email, iban: cleanIban(s.iban), mention: s.mention };
     const inv = Object.assign({}, n, { date, livraison: '', bulletin: '', delai, echeance: addDays(date, delai), emetteur,
       client: { id: ck, nom: billName(c), attn: attnName(c), rue: c.rue || '', numero: c.numero || '', npa: c.npa || '', localite: c.localite || '' }, lignes,
-      remarque: trunc(`Achats en vente directe payés par message, du ${fmtDateCourt(xs[0].date)} au ${fmtDate(xs[xs.length - 1].date)}`, 110),
+      remarque: trunc(`Achats en vente directe payés par ${xs.every((x) => x.canal === 'mail') ? 'mail' : xs.some((x) => x.canal === 'mail') ? 'message ou mail' : 'message'}, du ${fmtDateCourt(xs[0].date)} au ${fmtDate(xs[xs.length - 1].date)}`, 110),
       paiement: 'virement', statut: 'ouverte', payeeLe: '', payeePar: '', encaissePar: '', facture: true, stock: false, cree: new Date().toISOString(), creePar: Sync.me || '' }, ventes.length ? { regroupe: ventes.map((f) => f.key) } : {});
     inv.total = factureTotal(inv); const fk = 'fac:' + uid('f'); DB.put(fk, inv); faites.push(n.numero);
     for (const x of xs) DB.put(x.key, Object.assign({}, DB.get(x.key), { facture: fk }));
