@@ -8,8 +8,10 @@
      un débit du montant d'une dépense payée par le titulaire, à quelques jours près.
    - « Écart » : affiché avec l'explication, jamais lié tout seul.
    Une ligne liée est gardée (bq:<empreinte>) : réimporter un relevé qui chevauche le précédent ne la repropose pas.
-   Versement TWINT : « Payout AAAAMMJJ Gross: X Fees: -Y » = les paiements du jour AAAAMMJJ, moins les frais. Les frais sont
-   répartis sur ces paiements (tw.frais) et vont dans la dépense « Frais TWINT <mois> » (majFraisTwint). */
+   Versement TWINT : « Payout AAAAMMJJ Gross: X Fees: -Y » = le décompte fait la nuit du AAAAMMJJ, c.-à-d. les paiements de
+   la VEILLE (vérifié sur le relevé TWINT de nov. 2026 : Payout 20261116 = les paiements du 15.11). Si la veille ne colle pas,
+   on essaie le jour même puis l'avant-veille (seulement une somme exacte). Les frais sont répartis sur ces paiements
+   (tw.frais, marqués fraisDe) et vont dans la dépense « Frais TWINT <mois> » (majFraisTwint). Tous les TWINT sont à GDT. */
 'use strict';
 
 const BQ = { nom: '', lignes: null, props: [], stats: null, fait: null };
@@ -37,7 +39,7 @@ async function bqLire(file) {
 
 /* ---------- Analyse ---------- */
 function bqAnalyser(lignes) {
-  const deja = new Set(DB.all('bq:').map((x) => x.h)), vus = {}, props = [], prisF = new Set(), prisD = new Set(), prisV = new Set();
+  const deja = new Set(DB.all('bq:').map((x) => x.h)), vus = {}, props = [], prisF = new Set(), prisD = new Set(), prisV = new Set(); BQ.pris = new Set();
   let prives = 0, dejaN = 0;
   const facs = factures(), tit = (typeof titulaireCompte === 'function' && titulaireCompte()) || '';
   for (const l of lignes.slice().sort((a, b) => a.date.localeCompare(b.date))) {
@@ -51,7 +53,11 @@ function bqAnalyser(lignes) {
 /* Versement TWINT : comparé aux paiements TWINT notés ce jour-là */
 function bqVersementTwint(l) {
   const m = l.texte.match(/Payout\s+(\d{4})(\d{2})(\d{2})\s+Gross:\s*(-?[\d'.]+)\s+Fees:\s*-?([\d'.]+)/i); if (!m || l.montant <= 0) return null;
-  const jour = `${m[1]}-${m[2]}-${m[3]}`, brut = r2(num(m[4].replace(/'/g, ''))), frais = r2(num(m[5].replace(/'/g, ''))), tws = twDuJour(jour), S = r2(tws.reduce((a, t) => a + num(t.montant), 0));
+  const decompte = `${m[1]}-${m[2]}-${m[3]}`, brut = r2(num(m[4].replace(/'/g, ''))), frais = r2(num(m[5].replace(/'/g, '')));
+  const somme = (j) => r2(twDuJour(j).filter((t) => !BQ.pris.has(t.key)).reduce((a, t) => a + num(t.montant), 0));
+  const essais = [addDays(decompte, -1), decompte, addDays(decompte, -2)], exact = essais.find((j) => twDuJour(j).length && Math.abs(somme(j) - brut) < 0.005);
+  const jour = exact || essais[0], tws = twDuJour(jour).filter((t) => !BQ.pris.has(t.key)), S = r2(tws.reduce((a, t) => a + num(t.montant), 0));
+  if (exact) tws.forEach((t) => BQ.pris.add(t.key));
   const base = { type: 'twint', jour, brut, frais, tws: tws.map((t) => t.key), titre: `Versement TWINT des ventes du ${fmtDate(jour)}`, montant: l.montant };
   if (Math.abs(brut - frais - l.montant) > 0.01) return Object.assign(base, { cl: 'ecart', why: `Le versement (${chf(l.montant)}) ne fait pas brut − frais (${chf(brut)} − ${chf(frais)}).` });
   if (tws.length && Math.abs(S - brut) < 0.005) return Object.assign(base, { cl: 'sur', why: `${tws.length} paiement${tws.length > 1 ? 's' : ''} TWINT dans l'app ce jour-là = ${chf(S)} brut, exactement. Frais ${chf(frais)}.` });
@@ -121,10 +127,10 @@ function bqAppliquer(p) {
     let reste = p.frais;
     T.forEach((t, i) => {
       const f = i === T.length - 1 ? r2(reste) : r2((p.frais * num(t.montant)) / (S || 1)); reste = r2(reste - f);
-      DB.put(t.key, Object.assign({}, DB.get(t.key), { versement: bk }, num(t.frais) > 0 ? {} : { frais: f }));
+      DB.put(t.key, Object.assign({}, DB.get(t.key), { versement: bk }, num(t.frais) > 0 ? {} : { frais: f, fraisDe: bk }));
     });
     if (typeof majFraisTwint === 'function') majFraisTwint([p.jour.slice(0, 7)]);
-    Object.assign(garde, { jour: p.jour, brut: p.brut, frais: p.frais, tws });
+    Object.assign(garde, { jour: p.jour, brut: p.brut, frais: p.frais, tws, regle: 2 });
   } else if (p.type === 'facture' || p.type === 'vente') {
     for (const k of p.facs) {
       const f = DB.get(k); if (!f) continue;
@@ -140,7 +146,35 @@ function bqAppliquer(p) {
 }
 
 /* ---------- Fenêtre ---------- */
-ACTIONS.bqOuvrir = () => { BQ.fait = null; bqFeuille(); };
+/* Défaire une liaison TWINT : les paiements ne sont plus reliés au versement, les frais posés par elle sont retirés,
+   un paiement ajouté par elle est supprimé, une commande marquée payée par elle redevient « TWINT attendu ». */
+function bqDefaireTwint(b) {
+  const bk = 'bq:' + b.h, mois = new Set();
+  for (const t of DB.all('tw:').filter((x) => x.versement === bk)) {
+    mois.add(String(t.date).slice(0, 7));
+    if (String(t.key).startsWith('tw:twb-')) {
+      const u = t.utilise && DB.get(t.utilise);
+      if (u && String(t.utilise).startsWith('rec:twb-')) DB.del(t.utilise);
+      else if (u && u.statut === 'payee' && u.payeePar === 'twint' && u.precommande) DB.put(t.utilise, Object.assign({}, u, { statut: 'ouverte', payeeLe: '', payeePar: '', attenteTwint: true }));
+      DB.del(t.key); continue;
+    }
+    const o = Object.assign({}, t); delete o.versement;
+    if (o.fraisDe === bk || (!b.regle && o.src === 'mail')) { delete o.frais; delete o.fraisDe; }
+    DB.put(t.key, o);
+  }
+  DB.del(bk);
+  if (typeof majFraisTwint === 'function' && mois.size) majFraisTwint([...mois]);
+}
+/* Les liaisons TWINT faites avec l'ancienne règle (jour du décompte au lieu de la veille) sont défaites : à refaire en réimportant */
+function bqMigrer() {
+  const vieux = DB.all('bq:').filter((b) => b.type === 'twint' && !b.regle); if (!vieux.length) return 0;
+  vieux.forEach(bqDefaireTwint); return vieux.length;
+}
+ACTIONS.bqOuvrir = () => {
+  BQ.fait = null; const n = bqMigrer();
+  if (n) BQ.fait = `${n} versement${n > 1 ? 's' : ''} TWINT relié${n > 1 ? 's' : ''} avec l'ancienne règle (mauvais jour) : défait${n > 1 ? 's' : ''}. Réimporte le relevé pour les relier correctement.`;
+  bqFeuille();
+};
 function bqFeuille() {
   const c = cfgBanque(), A = BQ.stats;
   const sec = (cl, titre, aide) => {
@@ -155,6 +189,7 @@ function bqFeuille() {
   openSheet(`${sheetHead('🏦 Relevé bancaire', c.jusquau ? `Dernier import : jusqu'au ${fmtDate(c.jusquau)}` : 'À importer chaque mois')}<div class="sbody bq">
     ${BQ.fait ? `<p class="bq-ok">✓ ${BQ.fait}</p>` : ''}
     <label class="rel-it"><span><b>${BQ.nom ? esc(BQ.nom) : 'Choisir le relevé'}</b><br><span class="hint">BAS e-banking → Mouvements de compte → exporter en Excel (ou CSV, ou camt.053). Il peut chevaucher le précédent : ce qui est déjà relié est reconnu.</span></span><span class="btn small">Choisir<input type="file" accept=".xlsx,.xls,.csv,.xml,.txt" data-bq hidden></span></label>
+    <p class="hint">Les versements TWINT sont comparés aux paiements TWINT de l'app. Pour une période où ils ne sont pas tous notés (avant le 12.11.2026, avant le suivi des mails TWINT), importe d'abord le relevé TWINT de cette période : <button class="btn link small" type="button" data-act="twImport">📱 Importer le relevé TWINT</button></p>
     ${A ? `<p class="hint">Du ${fmtDate(A.de)} au ${fmtDate(A.a)} · ${A.n} lignes : <b>${BQ.props.length} concernent GDT</b>${A.dejaN ? ` · ${A.dejaN} déjà reliées avant` : ''} · ${A.prives} privées ou sans lien (ni montrées ni gardées).</p>
       <form class="form" data-form="bqValider">
         ${sec('sur', '✅ Sûrs', 'Cochés : montant exact et référence claire (numéro de facture, ou versement TWINT égal aux paiements du jour).')}
