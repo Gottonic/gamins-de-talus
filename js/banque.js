@@ -48,7 +48,9 @@ function bqAnalyser(lignes) {
     const p = bqVersementTwint(l) || bqFacture(l, facs, prisF) || bqVenteOuverte(l, facs, prisV) || bqDepense(l, tit, prisD);
     if (p) props.push(Object.assign(p, { l })); else prives++;
   }
-  return { props, prives, dejaN, n: lignes.length, de: lignes.reduce((a, l) => (!a || l.date < a ? l.date : a), ''), a: lignes.reduce((a, l) => (l.date > a ? l.date : a), '') };
+  /* Le dernier jour de ventes TWINT déjà versé dans ce relevé (les versements arrivent 1 à 3 jours après les ventes) */
+  const twJ = lignes.map((l) => { const m = l.texte.match(/Payout\s+(\d{4})(\d{2})(\d{2})/i); return m ? addDays(`${m[1]}-${m[2]}-${m[3]}`, -1) : ''; }).filter(Boolean).sort().pop() || '';
+  return { props, prives, dejaN, twJ, n: lignes.length, de: lignes.reduce((a, l) => (!a || l.date < a ? l.date : a), ''), a: lignes.reduce((a, l) => (l.date > a ? l.date : a), '') };
 }
 /* Versement TWINT : comparé aux paiements TWINT notés ce jour-là */
 function bqVersementTwint(l) {
@@ -225,7 +227,8 @@ FORMS.bqValider = (v) => {
   const l = BQ.props.map((p, i) => [p, i]).filter(([, i]) => v['bq_' + i]); if (!l.length) { toast('Rien de coché.'); return; }
   const n = { twint: 0, facture: 0, vente: 0, depense: 0, ignore: 0 };
   for (const [p, i] of l) { const c = v['bq_' + i] === true ? '' : v['bq_' + i]; bqAppliquer(p, c); n[c === 'ignorer' ? 'ignore' : p.type]++; }
-  const fin = BQ.stats ? BQ.stats.a : ''; if (fin && fin > (cfgBanque().jusquau || '')) DB.put('cfg:banque', Object.assign({}, cfgBanque(), { jusquau: fin, le: new Date().toISOString() }));
+  const fin = BQ.stats ? BQ.stats.a : '', twJ = BQ.stats ? BQ.stats.twJ : '', cb = cfgBanque();
+  if ((fin && fin > (cb.jusquau || '')) || (twJ && twJ > (cb.twintJusqu || ''))) DB.put('cfg:banque', Object.assign({}, cb, fin > (cb.jusquau || '') ? { jusquau: fin, le: new Date().toISOString() } : {}, twJ > (cb.twintJusqu || '') ? { twintJusqu: twJ } : {}));
   const faits = [n.facture + n.vente ? `${n.facture + n.vente} paiement${n.facture + n.vente > 1 ? 's' : ''} de facture ou vente` : '', n.twint ? `${n.twint} versement${n.twint > 1 ? 's' : ''} TWINT (frais enregistrés)` : '', n.depense ? `${n.depense} dépense${n.depense > 1 ? 's' : ''}` : ''].filter(Boolean);
   BQ.fait = (faits.length ? faits.join(' · ') + ' : reliés.' : '') + (n.ignore ? ` ${n.ignore} ligne${n.ignore > 1 ? 's' : ''} mise${n.ignore > 1 ? 's' : ''} de côté (plus proposée${n.ignore > 1 ? 's' : ''}).` : '');
   /* On relit l'analyse : ce qui vient d'être relié n'est plus proposé ; le reste du fichier est oublié à la fermeture */

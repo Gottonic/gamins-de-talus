@@ -235,17 +235,20 @@ ACTIONS.depCsv = () => {
    ou rien (espèces, ou après le dernier relevé importé). TWINT : par ses paiements reliés à un versement. */
 function etatsBanque() {
   const parUtil = {}; for (const t of DB.all('tw:')) if (t.utilise) (parUtil[t.utilise] = parUtil[t.utilise] || []).push(t);
-  const jusqu = (typeof cfgBanque === 'function' && cfgBanque().jusquau) || '';
+  /* TWINT : versé 1 à 3 jours après la vente ; « pas sur le relevé » seulement jusqu'au dernier jour de ventes déjà versé */
+  const cb = (typeof cfgBanque === 'function' && cfgBanque()) || {}, jusqu = cb.jusquau || '';
+  const twJ = [cb.twintJusqu || ''].concat(DB.all('bq:').filter((b) => b.type === 'twint' && b.jour).map((b) => b.jour)).sort().pop() || '';
   return (r) => {
     if (!jusqu || /esp[eè]ces/i.test(r.moyen || '')) return null;
-    const o = DB.get(r.key) || {}, tws = parUtil[r.key] || [];
+    const o = DB.get(r.key) || {}, tws = parUtil[r.key] || [], estTw = tws.length || /twint/i.test(r.moyen || '');
     if (tws.length) {
       const v = tws.filter((t) => t.versement && DB.get(t.versement));
       if (v.length === tws.length) return { lie: true, date: DB.get(v[0].versement).date };
-      return r.date < jusqu ? { lie: false, partiel: v.length > 0 } : null;
+      return twJ && r.date <= twJ ? { lie: false, partiel: v.length > 0 } : null;
     }
     if (o.rapproche) return { lie: true, date: String(o.rapproche).slice(0, 10) };
-    if (/twint|virement/i.test(r.moyen || '') || (r.src === 'facture' && o.payeePar !== 'especes')) return r.date <= jusqu ? { lie: false } : null;
+    if (estTw) return twJ && r.date <= twJ ? { lie: false } : null;
+    if (/virement/i.test(r.moyen || '') || (r.src === 'facture' && o.payeePar !== 'especes')) return r.date <= jusqu ? { lie: false } : null;
     return null;
   };
 }
