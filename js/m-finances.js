@@ -72,7 +72,8 @@ MODULES.finances = {
     if (onglet === 'associes') return t + renderAssocies();
     if (onglet === 'bilans') return t + renderBilansBouclement();
     if (onglet === 'inventaire') return t + renderInventaire();
-    const n = sous([['depenses', 'Dépenses'], ['recettes', 'Recettes']], sub === 'recettes' ? 'recettes' : 'depenses');
+    const bq = typeof cfgBanque === 'function' ? cfgBanque() : {};
+    const n = sous([['depenses', 'Dépenses'], ['recettes', 'Recettes']], sub === 'recettes' ? 'recettes' : 'depenses').replace('</nav>', `<button class="btn small" type="button" data-act="bqOuvrir" style="margin-left:auto">🏦 Relevé bancaire${bq.jusquau ? ` <span class="hint">· jusqu'au ${fmtDateCourt(bq.jusquau)}</span>` : ''}</button></nav>`);
     if (sub === 'recettes') return t + n + renderRecettes();
     return t + n + renderDepenses();
   },

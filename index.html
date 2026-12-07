@@ -631,6 +631,13 @@ textarea { resize: vertical; }
 .relance-acc { display: flex; padding: 8px 0; text-decoration: none; color: inherit; border-bottom: 1px solid var(--line); }
 .relance-acc.en-retard strong { color: var(--late); }
 @font-face { font-family: 'Carter One'; src: url('fonts/carter-one.woff2') format('woff2'); font-display: swap; }
+.bq-h { margin: 14px 0 4px; font-size: 15px; }
+.bq-l { display: flex; flex-direction: column; gap: 6px; }
+.bq-it { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.bq-it input { width: 20px; height: 20px; flex: 0 0 auto; margin-top: 2px; }
+.bq-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bq-info { background: var(--warn-soft); }
+.bq-ok { background: var(--accent-soft, #e6f2e8); padding: 8px 10px; border-radius: 8px; }
 .prep { display: flex; flex-direction: column; gap: 10px; }
 .prep-l { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
 .prep-l.a-faire { border-color: var(--warn); background: var(--warn-soft); }
@@ -1342,6 +1349,7 @@ details.fold summary { cursor: pointer; font-weight: 700; font-size: 13px; color
 <script src="js/m-messages.js"></script>
 <script src="js/m-bouclement.js"></script>
 <script src="js/releves.js"></script>
+<script src="js/banque.js"></script>
 <script src="js/m-irrigation.js"></script>
 <script src="js/m-stock.js"></script>
 <script src="js/m-precommandes.js"></script>

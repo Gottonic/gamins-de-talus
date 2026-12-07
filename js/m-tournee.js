@@ -297,7 +297,7 @@ ACTIONS.pcTwintListe = () => {
 /* Payé : la vente passe payée par TWINT (sur le compte du titulaire) ; un paiement TWINT du même montant enregistré tout seul comme vente directe lui est rattaché */
 ACTIONS.pcTwintPaye = (el) => {
   const k = el.dataset.key, v = DB.get(k); if (!v) return;
-  const tw = DB.all('tw:').filter((t) => t.src === 'mail' && String(t.utilise || '').startsWith('rec:twm-') && Math.abs(num(t.montant) - num(v.total)) < 0.005 && String(t.date || '') >= String(v.date || '')).sort((a, b) => String(a.date).localeCompare(b.date))[0];
+  const tw = DB.all('tw:').filter((t) => t.src === 'mail' && /^rec:tw[mb]-/.test(String(t.utilise || '')) && Math.abs(num(t.montant) - num(v.total)) < 0.005 && String(t.date || '') >= String(v.date || '')).sort((a, b) => String(a.date).localeCompare(b.date))[0];
   const date = tw ? tw.date : todayISO();
   DB.put(k, Object.assign({}, v, { statut: 'payee', payeeLe: date, payeePar: 'twint', encaissePar: titulaireCompte() || Sync.me || '', attenteTwint: false }));
   if (tw) { DB.del(tw.utilise); DB.put(tw.key, Object.assign({}, DB.get(tw.key), { utilise: k })); }
